@@ -83,6 +83,9 @@ class SeriesRepositoryImpl(
                         history.entryId, history.activityDate, history.previousUnit, history.newUnit, history.source
                     )) { "Supabase rejected progress history for ${history.entryId} on ${history.activityDate}" }
                 }
+                "history_delete" -> check(
+                    supabaseService.deleteProgressHistory(mutation.entryId, mutation.activityDate)
+                ) { "Supabase rejected progress history deletion for ${mutation.entryId} on ${mutation.activityDate}" }
                 else -> error("Unknown pending mutation: ${mutation.kind}")
             }
             pendingDao.delete(mutation.entryId, mutation.kind, mutation.activityDate)
@@ -768,6 +771,23 @@ class SeriesRepositoryImpl(
             }
         }
     }
+
+    override suspend fun deleteActivityHistory(entryId: String, activityDate: String): Unit =
+        progressMutex.withLock {
+            database.withTransaction {
+                progressHistoryDao.deleteHistoryEntry(entryId, activityDate)
+                val pendingDao = database.pendingMutationDao()
+                pendingDao.delete(entryId, "history", activityDate)
+                pendingDao.upsert(PendingMutation(entryId, "history_delete", activityDate))
+            }
+            try {
+                retryPendingMutations()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLogger.error("Failed to sync progress history deletion to Supabase", e)
+            }
+        }
 
     override fun getRecentActivityFeed(): Flow<List<ProgressHistoryItem>> {
         return progressHistoryDao.getRecentActivityFeed().map { rows ->

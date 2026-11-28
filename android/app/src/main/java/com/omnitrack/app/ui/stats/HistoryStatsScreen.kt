@@ -35,6 +35,7 @@ fun HistoryStatsScreen(
     val settings = LocalFeatureServices.current.settings
     val settingsState by settings.state.collectAsState()
     val selectedTimeframe = settingsState.selectedStatsPeriod
+    var historyItemToDelete by remember { mutableStateOf<ProgressHistoryItem?>(null) }
     LaunchedEffect(viewModel, selectedTimeframe) {
         viewModel.selectPeriodTab(selectedTimeframe, resetIfSelected = false)
     }
@@ -153,6 +154,40 @@ fun HistoryStatsScreen(
         calculateTrendBars(recentActivity, selectedTimeframe, periodOffset)
     }
 
+    historyItemToDelete?.let { item ->
+        AlertDialog(
+            onDismissRequest = { historyItemToDelete = null },
+            title = { Text("Delete activity record?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(item.entryTitle, fontWeight = FontWeight.SemiBold)
+                    Text(formatHistoryDate(item.activityDate))
+                    Text("+${formatUnit(item.delta)} ${item.unitName}")
+                    Text(
+                        "This removes only the activity record and does not change current progress.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteActivityHistory(item.entryId, item.activityDate)
+                        historyItemToDelete = null
+                    }
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { historyItemToDelete = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -251,6 +286,11 @@ fun HistoryStatsScreen(
             canGoNext = canGoNext
         )
         libraryBreakdownSection(mediaEntries)
-        historyFeedSection(groupedHistory, mediaEntries, onSelectEntry)
+        historyFeedSection(
+            groupedHistory,
+            mediaEntries,
+            onSelectEntry,
+            onDeleteActivity = { historyItemToDelete = it }
+        )
     }
 }

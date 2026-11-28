@@ -54,5 +54,8 @@ interface ProgressHistoryDao {
 
     @Query("DELETE FROM progress_history WHERE entryId = :entryId")
     suspend fun deleteHistoryForEntry(entryId: String)
+
+    @Query("DELETE FROM progress_history WHERE entryId = :entryId AND activityDate = :activityDate")
+    suspend fun deleteHistoryEntry(entryId: String, activityDate: String)
 }
 

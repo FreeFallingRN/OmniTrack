@@ -4,8 +4,9 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -20,7 +21,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -396,7 +399,8 @@ internal fun LazyListScope.libraryBreakdownSection(mediaEntries: List<MediaEntry
 internal fun LazyListScope.historyFeedSection(
     groupedHistory: Map<String, List<ProgressHistoryItem>>,
     mediaEntries: List<MediaEntry>,
-    onSelectEntry: (MediaEntry) -> Unit
+    onSelectEntry: (MediaEntry) -> Unit,
+    onDeleteActivity: (ProgressHistoryItem) -> Unit
 ) {
         // Chronological History Feed Header
         item {
@@ -443,7 +447,8 @@ internal fun LazyListScope.historyFeedSection(
                         entry = entry,
                         onClick = {
                             entry?.let(onSelectEntry)
-                        }
+                        },
+                        onLongClick = { onDeleteActivity(historyItem) }
                     )
                 }
             }
@@ -515,11 +520,14 @@ private fun LegendItem(label: String, color: Color) {
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 private fun HistoryItemRow(
     item: ProgressHistoryItem,
     entry: MediaEntry?,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
+    val hapticFeedback = LocalHapticFeedback.current
     val delta = (item.newUnit - item.previousUnit).coerceAtLeast(0.0)
     val unitLabel = item.unitName.ifBlank { "Ch." }
 
@@ -536,7 +544,13 @@ private fun HistoryItemRow(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongClick()
+                }
+            ),
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)

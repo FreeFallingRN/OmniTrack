@@ -206,6 +206,13 @@ object SupabaseService {
         ).body()
     }
 
+    suspend fun deleteProgressHistory(entryId: String, activityDate: String): Boolean {
+        val response = client.delete(
+            "$supabaseUrl/rest/v1/progress_history?entry_id=eq.$entryId&activity_date=eq.$activityDate"
+        )
+        return response.status.value in 200..299
+    }
+
     suspend fun createSeries(request: CreateSeriesRequest): SeriesDto {
         val list: List<SeriesDto> = client.post("$supabaseUrl/rest/v1/series") {
             contentType(ContentType.Application.Json)

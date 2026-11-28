@@ -80,6 +80,7 @@ interface SeriesRepository {
         source: ProgressSource = ProgressSource.INCREMENT
     )
     suspend fun deleteMediaEntry(id: String)
+    suspend fun deleteActivityHistory(entryId: String, activityDate: String)
     suspend fun updateMangaBakaUrl(id: String, sourceUrl: String)
 
     fun getRecentActivityFeed(): Flow<List<ProgressHistoryItem>>

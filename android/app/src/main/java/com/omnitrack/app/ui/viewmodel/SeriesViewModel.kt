@@ -217,6 +217,21 @@ class SeriesViewModel(
             Result.failure(e)
         }
 
+    fun deleteActivityHistory(entryId: String, activityDate: String) {
+        viewModelScope.launch {
+            try {
+                repository.deleteActivityHistory(entryId, activityDate)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLogger.error("[SeriesViewModel] Could not delete activity history", e)
+                Toast.makeText(
+                    appContext, e.message ?: "Could not delete activity record", Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
     suspend fun getSeries() = repository.getSeries()
     suspend fun getAuthors() = repository.getAuthors()
     suspend fun getPlatforms() = repository.getPlatforms()
