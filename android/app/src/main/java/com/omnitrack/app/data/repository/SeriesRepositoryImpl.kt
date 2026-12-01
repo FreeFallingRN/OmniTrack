@@ -1,7 +1,10 @@
 package com.omnitrack.app.data.repository
 
+import android.os.SystemClock
 import androidx.room.withTransaction
 import com.omnitrack.app.data.AppLogger
+import com.omnitrack.app.data.logSeriesSaveTime
+import com.omnitrack.app.data.logSeriesSaveElapsed
 import com.omnitrack.app.data.MangaBakaPreferences
 import com.omnitrack.app.data.MangaBakaProgressSync
 import com.omnitrack.app.data.AniListProgressSync
@@ -20,6 +23,9 @@ import com.omnitrack.app.domain.repository.SeriesRepository
 import com.omnitrack.app.domain.repository.PartialMediaEntryCreateException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -98,11 +104,18 @@ class SeriesRepositoryImpl(
         }
     }
 
-    private suspend fun <T> mutateLibrary(action: suspend () -> T): T = progressMutex.withLock {
+    private suspend fun <T> mutateLibrary(
+        refreshEntryId: String? = null,
+        refreshEntrySeriesId: String? = null,
+        action: suspend () -> T
+    ): T = logSeriesSaveTime("library mutation including lock wait") { progressMutex.withLock {
         try {
-            retryPendingMutations()
-            val result = action()
-            refreshFromSupabaseLocked()
+            logSeriesSaveTime("retry pending mutations") { retryPendingMutations() }
+            val result = logSeriesSaveTime("Supabase mutation") { action() }
+            logSeriesSaveTime("refresh library snapshot") {
+                if (refreshEntryId == null) refreshFromSupabaseLocked(logSave = true)
+                else refreshEntryFromSupabaseLocked(refreshEntryId, refreshEntrySeriesId)
+            }
             result
         } catch (e: CancellationException) {
             throw e
@@ -110,7 +123,7 @@ class SeriesRepositoryImpl(
             AppLogger.error("Failed to mutate library in Supabase", e)
             throw e
         }
-    }
+    } }
 
     override suspend fun getSeries(): List<Series> = progressMutex.withLock {
         supabaseService.getSeries().map { it.toDomain() }
@@ -165,10 +178,12 @@ class SeriesRepositoryImpl(
         var createdId: String? = null
         try {
             return mutateLibrary {
-                val created = supabaseService.createEntry(request.toDto())
+                val created = logSeriesSaveTime("Supabase create entry") { supabaseService.createEntry(request.toDto()) }
                 createdId = created.id
-                supabaseService.replaceEntryAuthors(created.id, creators)
-                supabaseService.replaceEntryAlternateTitles(created.id, request.seriesId, alternativeTitles)
+                logSeriesSaveTime("Supabase replace creators") { supabaseService.replaceEntryAuthors(created.id, creators) }
+                logSeriesSaveTime("Supabase replace aliases") {
+                    supabaseService.replaceEntryAlternateTitles(created.id, request.seriesId, alternativeTitles)
+                }
                 CreatedMediaEntry(created.id)
             }
         } catch (e: CancellationException) {
@@ -204,8 +219,8 @@ class SeriesRepositoryImpl(
     ): Boolean = AniListProgressSync.withLinkLock { MangaBakaProgressSync.withLinkLock {
         var progressChanged = false
         var statusChanged = false
-        mutateLibrary {
-            val current = mediaEntryDao.getEntryById(id)
+        mutateLibrary(refreshEntryId = id, refreshEntrySeriesId = request.seriesId) {
+            val current = logSeriesSaveTime("read current entry") { mediaEntryDao.getEntryById(id) }
             if (current != null && request.currentUnit < current.currentUnit) {
                 checkResetAllowed(current)
                 if (request.type == MediaType.COMIC.value && current.type != request.type) {
@@ -219,7 +234,7 @@ class SeriesRepositoryImpl(
             }
             progressChanged = current != null && current.currentUnit != request.currentUnit
             statusChanged = current != null && current.userStatus != request.userStatus
-            supabaseService.updateEntry(
+            logSeriesSaveTime("Supabase update entry and relations") { supabaseService.updateEntry(
                 id = id,
                 title = request.title,
                 type = request.type,
@@ -235,13 +250,15 @@ class SeriesRepositoryImpl(
                 unitName = request.unitName,
                 isCanon = request.isCanon,
                 alternativeTitles = alternativeTitles
+            ) }
+        }
+        if (progressChanged) logSeriesSaveTime("record editor progress") {
+            recordProgressInternal(
+                id, { current -> Pair(request.currentUnit, current?.userStatus) },
+                ProgressSource.EDITOR, blockReset = true
             )
         }
-        if (progressChanged) recordProgressInternal(
-            id, { current -> Pair(request.currentUnit, current?.userStatus) },
-            ProgressSource.EDITOR, blockReset = true
-        )
-        if (statusChanged) updateEntryStatus(id, request.userStatus)
+        if (statusChanged) logSeriesSaveTime("record editor status") { updateEntryStatus(id, request.userStatus) }
         statusChanged
     } }
 
@@ -270,7 +287,7 @@ class SeriesRepositoryImpl(
             AppLogger.error("Could not identify MangaBaka links; status sync pending", e)
             null
         }
-        database.withTransaction {
+        logSeriesSaveTime("Room status and pending tracker writes") { database.withTransaction {
             mediaEntryDao.insertAll(listOf(entry.copy(userStatus = status)))
             val pending = database.pendingMutationDao()
             pending.upsert(PendingMutation(id, "progress", userStatus = status))
@@ -290,7 +307,7 @@ class SeriesRepositoryImpl(
                 pending.delete(id, "mangabaka_unresolved", "")
                 mangaLinks.forEach { key -> pending.upsert(PendingMutation(id, "mangabaka_status", key, status)) }
             }
-        }
+        } }
     }
 
     override suspend fun pendingTrackerStatus(id: String, service: String, linkKey: String): String? =
@@ -349,14 +366,67 @@ class SeriesRepositoryImpl(
         changed
     }
 
-    private suspend fun refreshFromSupabaseLocked() {
-        val series = supabaseService.getSeriesTitles()
-        val entries = supabaseService.getAllMediaEntries()
-        val entryAuthors = supabaseService.getAllEntryAuthors()
-        val authors = supabaseService.getAuthors().associate { it.id to it.name }
-        val altTitles = supabaseService.getAlternateTitles()
-        val history = supabaseService.getAllProgressHistory()
+    private suspend fun refreshEntryFromSupabaseLocked(id: String, seriesId: String?) = coroutineScope {
+        val entryFetch = async {
+            logSeriesSaveTime("refresh fetch entry") { supabaseService.getMediaEntrySnapshot(id) }
+        }
+        val creatorsFetch = async {
+            logSeriesSaveTime("refresh fetch creator relations") { supabaseService.getEntryAuthorsWithNames(id) }
+        }
+        val aliasesFetch = async {
+            logSeriesSaveTime("refresh fetch aliases") { supabaseService.getEntryAndSeriesAlternateTitles(id, seriesId) }
+        }
+        awaitAll(entryFetch, creatorsFetch, aliasesFetch)
+        val entry = entryFetch.await()
+        val local = mediaEntryDao.getEntryById(id)
+        val series = entry.series
+        check(entry.seriesId == seriesId) { "Entry series changed while refreshing; refresh the library" }
+        check(entry.seriesId == null || series != null) { "Entry series could not be read" }
+        val creators = creatorsFetch.await().map { link ->
+            val author = checkNotNull(link.author) { "Entry creator ${link.authorId} could not be read" }
+            EntryCreator(id = link.authorId, name = author.name, role = link.role)
+        }
+        val titles = aliasesFetch.await()
+        val aliases = titles.filter { it.entryId == id }.map { it.title }
+        val seriesAliases = titles
+            .filter { it.entryId == null }
+            .map { it.title }
+        val snapshot = entry.toEntity(series?.title, creators, aliases, seriesAliases)
+            .copy(totalEpisodes = local?.totalEpisodes?.takeIf {
+                entry.type == MediaType.ANIME.value &&
+                    (entry.unitName.trim().equals("episode", true) ||
+                        entry.unitName.trim().equals("episodes", true))
+            })
+        val conflict = snapshot.seriesId != null && snapshot.sequenceNumber != null &&
+            mediaEntryDao.getAllEntries().first().any {
+                it.id != id && it.seriesId == snapshot.seriesId && it.type == snapshot.type &&
+                    it.sequenceNumber == snapshot.sequenceNumber
+            }
+        if (conflict) {
+            refreshFromSupabaseLocked(logSave = true)
+        } else {
+            logSeriesSaveTime("refresh Room snapshot transaction") {
+                mediaEntryDao.insertAll(listOf(snapshot))
+            }
+        }
+    }
 
+    private suspend fun refreshFromSupabaseLocked(logSave: Boolean = false) = coroutineScope {
+        val seriesFetch = async { logSeriesSaveTime("refresh fetch series", logSave) { supabaseService.getSeriesTitles() } }
+        val entriesFetch = async { logSeriesSaveTime("refresh fetch entries", logSave) { supabaseService.getAllMediaEntries() } }
+        val entryAuthorsFetch = async { logSeriesSaveTime("refresh fetch creator relations", logSave) { supabaseService.getAllEntryAuthors() } }
+        val authorsFetch = async { logSeriesSaveTime("refresh fetch authors", logSave) { supabaseService.getAuthors().associate { it.id to it.name } } }
+        val altTitlesFetch = async { logSeriesSaveTime("refresh fetch aliases", logSave) { supabaseService.getAlternateTitles() } }
+        val historyFetch = async { logSeriesSaveTime("refresh fetch history", logSave) { supabaseService.getAllProgressHistory() } }
+        awaitAll(seriesFetch, entriesFetch, entryAuthorsFetch, authorsFetch, altTitlesFetch, historyFetch)
+        val series = seriesFetch.await()
+        val entries = entriesFetch.await()
+        val entryAuthors = entryAuthorsFetch.await()
+        val authors = authorsFetch.await()
+        val altTitles = altTitlesFetch.await()
+        val history = historyFetch.await()
+
+        val snapshotStartedAtMs = SystemClock.elapsedRealtime()
         val creatorsByEntry = entryAuthors
             .groupBy { it.entryId }
             .mapValues { (_, links) ->
@@ -371,7 +441,9 @@ class SeriesRepositoryImpl(
         val altTitlesBySeries = altTitles.filter { it.entryId == null && it.seriesId != null }.groupBy { it.seriesId!! }
         val seriesTitles = series.associate { it.id to it.title }
 
-        val localEntries = mediaEntryDao.getAllEntries().first().associateBy { it.id }
+        val localEntries = logSeriesSaveTime("refresh read local entries", logSave) {
+            mediaEntryDao.getAllEntries().first().associateBy { it.id }
+        }
         val entrySnapshot = entries.map { entry ->
             entry.toEntity(
                 seriesTitle = seriesTitles[entry.seriesId],
@@ -394,10 +466,13 @@ class SeriesRepositoryImpl(
                 updatedAt = dto.updatedAt.orEmpty()
             )
         }
-        database.withTransaction {
+        if (logSave) {
+            logSeriesSaveElapsed("refresh build snapshot including local read", snapshotStartedAtMs)
+        }
+        logSeriesSaveTime("refresh Room snapshot transaction", logSave) { database.withTransaction {
             mediaEntryDao.replaceAll(entrySnapshot)
             progressHistoryDao.replaceAll(historySnapshot)
-        }
+        } }
     }
 
     override suspend fun fetchFromSupabase(): Unit = progressMutex.withLock {
@@ -486,7 +561,7 @@ class SeriesRepositoryImpl(
                 uploadEntry()
             }
 
-            database.withTransaction {
+            logSeriesSaveTime("Room progress and history transaction", source == ProgressSource.EDITOR) { database.withTransaction {
                 if (targetStatus != null && targetStatus != current.userStatus) {
                     mediaEntryDao.updateProgressAndStatus(id, nextUnit, targetStatus)
                 } else {
@@ -513,11 +588,11 @@ class SeriesRepositoryImpl(
                         database.pendingMutationDao().upsert(PendingMutation(id, "history", today))
                     }
                 }
-            }
+            } }
 
             if (uploadFirst) return@withLock true
             try {
-                retryPendingMutations()
+                logSeriesSaveTime("push pending progress and history", source == ProgressSource.EDITOR) { retryPendingMutations() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

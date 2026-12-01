@@ -84,6 +84,35 @@ object SupabaseService {
         )
     }
 
+    suspend fun getMediaEntrySnapshot(id: String): MediaEntryDto {
+        val entries: List<MediaEntryDto> = client.get("$supabaseUrl/rest/v1/media_entries") {
+            url {
+                parameters.append("id", "eq.$id")
+                parameters.append(
+                    "select",
+                    "*,platform:platforms(id,name,website_url,logo_url)," +
+                        "series:series(title)"
+                )
+            }
+        }.body()
+        return entries.singleOrNull() ?: error("Entry no longer exists or could not be read")
+    }
+
+    suspend fun getEntryAuthorsWithNames(entryId: String): List<EntryAuthorWithAuthorDto> =
+        getAllPages(
+            "entry_authors?entry_id=eq.$entryId&select=author_id,role,author:authors(id,name)" +
+                "&order=author_id.asc,role.asc"
+        )
+
+    suspend fun getEntryAndSeriesAlternateTitles(entryId: String, seriesId: String?): List<AlternateTitleDto> {
+        val filter = if (seriesId == null) {
+            "entry_id=eq.$entryId"
+        } else {
+            "or=(entry_id.eq.$entryId,and(series_id.eq.$seriesId,entry_id.is.null))"
+        }
+        return getAllPages("alternate_titles?$filter&select=id,series_id,entry_id,title&order=id.asc")
+    }
+
     suspend fun getPlatforms(): List<PlatformDto> {
         return client.get("$supabaseUrl/rest/v1/platforms?select=*&order=name.asc").body()
     }
@@ -331,7 +360,7 @@ object SupabaseService {
         isCanon: Boolean,
         alternativeTitles: List<String> = emptyList()
     ) {
-        val updated: List<MediaEntryDto> = client.patch("$supabaseUrl/rest/v1/media_entries?id=eq.$id") {
+        val updated: List<MediaEntryDto> = logSeriesSaveTime("Supabase patch entry including cover URL") { client.patch("$supabaseUrl/rest/v1/media_entries?id=eq.$id") {
             contentType(ContentType.Application.Json)
             header("Prefer", "return=representation")
             setBody(
@@ -350,10 +379,10 @@ object SupabaseService {
                     isCanon = isCanon
                 )
             )
-        }.body()
+        }.body() }
         check(updated.size == 1) { "Entry no longer exists or could not be updated" }
-        replaceEntryAuthors(id, creators)
-        replaceEntryAlternateTitles(id, seriesId, alternativeTitles)
+        logSeriesSaveTime("Supabase replace creators") { replaceEntryAuthors(id, creators) }
+        logSeriesSaveTime("Supabase replace aliases") { replaceEntryAlternateTitles(id, seriesId, alternativeTitles) }
     }
 
     suspend fun deleteEntry(id: String) {

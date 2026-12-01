@@ -37,6 +37,19 @@ data class MediaEntryDto(
     @SerialName("cover_url") val coverUrl: String? = null,
     @SerialName("created_at") val createdAt: String = "",
     @SerialName("updated_at") val updatedAt: String = "",
+    val series: EntrySeriesDto? = null,
+)
+
+@Serializable
+data class EntrySeriesDto(
+    val title: String
+)
+
+@Serializable
+data class EntryAuthorWithAuthorDto(
+    @SerialName("author_id") val authorId: String,
+    val role: String,
+    val author: AuthorDto?
 )
 
 @Serializable

@@ -1,5 +1,6 @@
 package com.omnitrack.app.ui.library
 
+import android.os.SystemClock
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,6 +43,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.omnitrack.app.data.logSeriesSaveTime
+import com.omnitrack.app.data.SeriesSaveTiming
+import com.omnitrack.app.data.withSeriesSaveTiming
 import com.omnitrack.app.domain.model.Author
 import com.omnitrack.app.domain.model.Platform
 import com.omnitrack.app.domain.model.Series
@@ -53,7 +57,8 @@ import kotlinx.coroutines.launch
 
 internal data class SeriesFormData(
     val title: String,
-    val rating: Int?
+    val rating: Int?,
+    val saveTiming: SeriesSaveTiming
 )
 
 internal data class AuthorFormData(
@@ -83,12 +88,15 @@ internal fun SeriesEditorDialog(
         onDelete = onDelete,
         saveEnabled = title.isNotBlank() && validRating,
         onSave = {
-            if (title.isNotBlank()) {
-                onSave(
-                    SeriesFormData(
-                        title, rating.toIntOrNull()
-                    )
-                )
+            val saveStartedAtMs = SystemClock.elapsedRealtime()
+            val saveTiming = SeriesSaveTiming(saveStartedAtMs)
+            withSeriesSaveTiming(saveTiming) {
+                if (title.isNotBlank()) {
+                    val form = logSeriesSaveTime("series form normalization") {
+                        SeriesFormData(title, rating.toIntOrNull(), saveTiming)
+                    }
+                    onSave(form)
+                }
             }
         }
     ) {

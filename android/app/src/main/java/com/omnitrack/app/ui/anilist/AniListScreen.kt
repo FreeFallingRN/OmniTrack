@@ -1,5 +1,8 @@
 package com.omnitrack.app.ui.anilist
 
+import com.omnitrack.app.data.AppLogger
+import com.omnitrack.app.data.logSeriesSaveTime
+import com.omnitrack.app.data.withSeriesSaveLogging
 import android.content.Intent
 import android.net.Uri
 import android.util.Log
@@ -416,25 +419,29 @@ fun AniListScreen(viewModel: SeriesViewModel, onBack: () -> Unit) {
                 }
                 saving = true
                 scope.launch {
-                    var createdId: String? = null
-                    try {
-                        saveMediaEntry(viewModel, mangaBaka, form, null, entries, null, null) { createdId = it }
-                        val id = checkNotNull(createdId) { "The new entry was not created" }
-                        owner.link(title, id)
-                        if (owner.state.value.links[title.mediaId]?.entryId != id) {
-                            error = "Entry created, but linking failed: ${owner.state.value.message}. Link it manually."
+                    withSeriesSaveLogging("AniList entry", form.saveTiming) {
+                        var createdId: String? = null
+                        try {
+                            saveMediaEntry(viewModel, mangaBaka, form, null, entries, null, null) { createdId = it }
+                            val id = checkNotNull(createdId) { "The new entry was not created" }
+                            logSeriesSaveTime("AniList link") { owner.link(title, id) }
+                            if (owner.state.value.links[title.mediaId]?.entryId != id) {
+                                error = "Entry created, but linking failed: ${owner.state.value.message}. Link it manually."
+                            }
+                            newTitle = null
+                        } catch (e: CancellationException) {
+                            form.saveTiming.markFailed()
+                            throw e
+                        } catch (e: Exception) {
+                            form.saveTiming.markFailed()
+                            Log.e("AniList", "Could not create or link entry", e)
+                            if (createdId != null || e is PartialMediaEntryCreateException) newTitle = null
+                            error = if (createdId != null) {
+                                "Entry $createdId was created but linking failed. Link it manually: ${e.message ?: "Unknown error"}"
+                            } else e.message ?: "Could not create or link entry."
+                        } finally {
+                            saving = false
                         }
-                        newTitle = null
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.e("AniList", "Could not create or link entry", e)
-                        if (createdId != null || e is PartialMediaEntryCreateException) newTitle = null
-                        error = if (createdId != null) {
-                            "Entry $createdId was created but linking failed. Link it manually: ${e.message ?: "Unknown error"}"
-                        } else e.message ?: "Could not create or link entry."
-                    } finally {
-                        saving = false
                     }
                 }
             }

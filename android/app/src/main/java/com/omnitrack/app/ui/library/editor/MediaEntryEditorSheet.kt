@@ -1,5 +1,6 @@
 package com.omnitrack.app.ui.library.editor
 
+import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -56,6 +57,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.omnitrack.app.data.AppLogger
+import com.omnitrack.app.data.SeriesSaveTiming
+import com.omnitrack.app.data.logSeriesSaveElapsed
+import com.omnitrack.app.data.logSeriesSaveTime
+import com.omnitrack.app.data.withSeriesSaveTiming
 import com.omnitrack.app.domain.model.Author
 import com.omnitrack.app.domain.model.Platform
 import com.omnitrack.app.domain.model.Series
@@ -96,6 +101,7 @@ data class MediaEntryEditorData(
     val seriesId: String?,
     val newSeries: NewSeriesData?,
     val creators: List<CreatorFormRow>,
+    val loadedAuthors: List<Author>,
     val userStatus: String,
     val publishingStatus: String,
     val sequenceNumber: Double?,
@@ -107,7 +113,8 @@ data class MediaEntryEditorData(
     val coverUrl: String?,
     val isCanon: Boolean,
     val mergeIntoEntryId: String? = null,
-    val linkExistingEntryToSeriesId: String? = null
+    val linkExistingEntryToSeriesId: String? = null,
+    val saveTiming: SeriesSaveTiming
 )
 
 data class NewSeriesData(
@@ -290,46 +297,59 @@ fun MediaEntryEditorSheet(
     }
 
     fun saveEntry() {
-        val validCreators = mergeCreatorDraft(creatorRows, creatorDraft, editingCreator)
-        val validationError = validateEntryDraft(
-            creatorDraft, validCreators, publishingStatus, mergeTargetEntry, groupWithEntry,
-            entries, type, title, createSeries, newSeriesTitle, platformId, createPlatform,
-            newPlatformName, positionError
-        )
-        if (validationError != null) {
-            AppLogger.warn("[MediaEntryEditor] Save validation failed: $validationError")
-            if (mergeTargetEntry == null && positionError != null && validationError == positionError) {
-                showSeriesDetails = true
+        val saveStartedAtMs = SystemClock.elapsedRealtime()
+        val saveTiming = SeriesSaveTiming(saveStartedAtMs)
+        withSeriesSaveTiming(saveTiming) {
+            val validCreators = logSeriesSaveTime("editor creator normalization") {
+                mergeCreatorDraft(creatorRows, creatorDraft, editingCreator)
             }
-            error = validationError
-        } else {
-            val aliases = appendAlias(altTitles, title, newAltTitle)
-            onSave(
-                MediaEntryEditorData(
-                    title = title.trim(),
-                    alternativeTitles = aliases,
-                    type = type,
-                    seriesId = seriesId,
-                    newSeries = if (createSeries && newSeriesTitle.isNotBlank()) NewSeriesData(title = newSeriesTitle.trim()) else null,
-                    creators = validCreators,
-                    platformId = platformId,
-                    newPlatform = if (createPlatform) NewPlatformData(
-                        name = newPlatformName,
-                        websiteUrl = newPlatformWebsiteUrl.ifBlank { null },
-                        logoUrl = newPlatformLogoUrl.ifBlank { null }
-                    ) else null,
-                    userStatus = userStatus,
-                    publishingStatus = publishingStatus,
-                    sequenceNumber = sequence.toDoubleOrNull(),
-                    currentUnit = (currentUnit.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0),
-                    unitName = unitName,
-                    sourceUrl = sourceUrl.ifBlank { null },
-                    coverUrl = coverUrl.ifBlank { null },
-                    isCanon = isCanon,
-                    mergeIntoEntryId = mergeTargetEntry?.id,
-                    linkExistingEntryToSeriesId = groupWithEntry?.id
+            val validationError = logSeriesSaveTime("editor validation") {
+                validateEntryDraft(
+                    creatorDraft, validCreators, publishingStatus, mergeTargetEntry, groupWithEntry,
+                    entries, type, title, createSeries, newSeriesTitle, platformId, createPlatform,
+                    newPlatformName, positionError
                 )
-            )
+            }
+            if (validationError != null) {
+                AppLogger.warn("[MediaEntryEditor] Save validation failed: $validationError")
+                logSeriesSaveElapsed("entry validation rejected", saveStartedAtMs)
+                saveTiming.finish("entry", failed = true)
+                if (mergeTargetEntry == null && positionError != null && validationError == positionError) {
+                    showSeriesDetails = true
+                }
+                error = validationError
+            } else {
+                val form = logSeriesSaveTime("editor form normalization") {
+                    val aliases = appendAlias(altTitles, title, newAltTitle)
+                    MediaEntryEditorData(
+                        title = title.trim(),
+                        alternativeTitles = aliases,
+                        type = type,
+                        seriesId = seriesId,
+                        newSeries = if (createSeries && newSeriesTitle.isNotBlank()) NewSeriesData(title = newSeriesTitle.trim()) else null,
+                        creators = validCreators,
+                        loadedAuthors = authors,
+                        platformId = platformId,
+                        newPlatform = if (createPlatform) NewPlatformData(
+                            name = newPlatformName,
+                            websiteUrl = newPlatformWebsiteUrl.ifBlank { null },
+                            logoUrl = newPlatformLogoUrl.ifBlank { null }
+                        ) else null,
+                        userStatus = userStatus,
+                        publishingStatus = publishingStatus,
+                        sequenceNumber = sequence.toDoubleOrNull(),
+                        currentUnit = (currentUnit.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0),
+                        unitName = unitName,
+                        sourceUrl = sourceUrl.ifBlank { null },
+                        coverUrl = coverUrl.ifBlank { null },
+                        isCanon = isCanon,
+                        mergeIntoEntryId = mergeTargetEntry?.id,
+                        linkExistingEntryToSeriesId = groupWithEntry?.id,
+                        saveTiming = saveTiming
+                    )
+                }
+                onSave(form)
+            }
         }
     }
 

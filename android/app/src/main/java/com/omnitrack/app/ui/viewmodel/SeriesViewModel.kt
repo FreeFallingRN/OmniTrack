@@ -3,6 +3,7 @@ package com.omnitrack.app.ui.viewmodel
 import android.content.Context
 import android.widget.Toast
 import com.omnitrack.app.data.AppLogger
+import com.omnitrack.app.data.logSeriesSaveTime
 import com.omnitrack.app.data.TrackerSyncCoordinator
 import com.omnitrack.app.data.TrackerSyncTrigger
 import com.omnitrack.app.data.TrackerStatusSync
@@ -268,7 +269,9 @@ class SeriesViewModel(
         creators: List<Pair<String, String>>,
         alternativeTitles: List<String>
     ) {
-        if (repository.updateMediaEntry(id, request, creators, alternativeTitles)) scheduleStatusSync()
+        if (repository.updateMediaEntry(id, request, creators, alternativeTitles)) {
+            logSeriesSaveTime("schedule tracker status sync") { scheduleStatusSync() }
+        }
     }
     suspend fun updateEntryStatus(id: String, status: String) {
         repository.updateEntryStatus(id, status)

@@ -1,5 +1,8 @@
 package com.omnitrack.app.ui.moonreader
 
+import com.omnitrack.app.data.AppLogger
+import com.omnitrack.app.data.logSeriesSaveTime
+import com.omnitrack.app.data.withSeriesSaveLogging
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -634,28 +637,34 @@ fun MoonReaderSettingsScreen(viewModel: SeriesViewModel, onBack: () -> Unit) {
                 }
                 busy = true
                 scope.launch {
-                    var createdId: String? = null
-                    try {
-                        saveMediaEntry(viewModel, mangaBaka, form, null, entries, null, null) { createdId = it }
-                        val id = checkNotNull(createdId) { "The new entry was not created" }
-                        moonReader.importNewMoonReaderProgress(id, progress, form.currentUnit, previewFolder)
-                        removeLinked(progress, id)
-                        newItem = null
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.e("MoonReaderSync", "Could not create or link entry", e)
-                        if (createdId != null || e is PartialMediaEntryCreateException) {
-                            newItem = null
-                            message = if (e is PartialMediaEntryCreateException) {
-                                e.message ?: "The entry may already exist. Check the library before retrying."
+                    withSeriesSaveLogging("Moon+ Reader entry", form.saveTiming) {
+                        var createdId: String? = null
+                        try {
+                            saveMediaEntry(viewModel, mangaBaka, form, null, entries, null, null) { createdId = it }
+                            val id = checkNotNull(createdId) { "The new entry was not created" }
+                            logSeriesSaveTime("Moon+ Reader import and link") {
+                                moonReader.importNewMoonReaderProgress(id, progress, form.currentUnit, previewFolder)
                             }
-                            else "Entry $createdId was created, but linking failed. Link it manually: ${e.message ?: "Unknown error"}"
-                        } else {
-                            message = "Could not save entry: ${e.message ?: "Unknown error"}"
+                            logSeriesSaveTime("Moon+ Reader list update") { removeLinked(progress, id) }
+                            newItem = null
+                        } catch (e: CancellationException) {
+                            form.saveTiming.markFailed()
+                            throw e
+                        } catch (e: Exception) {
+                            form.saveTiming.markFailed()
+                            Log.e("MoonReaderSync", "Could not create or link entry", e)
+                            if (createdId != null || e is PartialMediaEntryCreateException) {
+                                newItem = null
+                                message = if (e is PartialMediaEntryCreateException) {
+                                    e.message ?: "The entry may already exist. Check the library before retrying."
+                                }
+                                else "Entry $createdId was created, but linking failed. Link it manually: ${e.message ?: "Unknown error"}"
+                            } else {
+                                message = "Could not save entry: ${e.message ?: "Unknown error"}"
+                            }
+                        } finally {
+                            busy = false
                         }
-                    } finally {
-                        busy = false
                     }
                 }
             }

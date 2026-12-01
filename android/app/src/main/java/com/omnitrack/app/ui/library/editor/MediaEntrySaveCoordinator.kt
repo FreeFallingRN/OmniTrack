@@ -1,6 +1,9 @@
 package com.omnitrack.app.ui.library.editor
 
+import android.os.SystemClock
 import com.omnitrack.app.data.AppLogger
+import com.omnitrack.app.data.logSeriesSaveTime
+import com.omnitrack.app.data.logSeriesSaveElapsed
 import com.omnitrack.app.domain.model.CreateEntryCommand
 import com.omnitrack.app.domain.model.CreatePlatformCommand
 import com.omnitrack.app.domain.model.CreateSeriesCommand
@@ -21,6 +24,7 @@ internal suspend fun saveMediaEntry(
     mangaBakaLinkUrl: String?,
     onCreated: (String) -> Unit
 ) = try {
+    val validationStartedAtMs = SystemClock.elapsedRealtime()
     check(editorEntry?.aliasScopeUnverified != true) {
         "Refresh the library and reopen this entry before editing its aliases."
     }
@@ -43,7 +47,20 @@ internal suspend fun saveMediaEntry(
         }
         match
     }
-    val authors = viewModel.getAuthors()
+    logSeriesSaveElapsed("resolve and validate entry targets", validationStartedAtMs)
+    val loadedAuthorIds = form.loadedAuthors.map { it.id }.toSet()
+    val loadedAuthorNames = form.loadedAuthors.map { it.name.trim().lowercase() }.toSet()
+    val savedEntries = listOfNotNull(mergeTarget, groupedMatch?.takeIf { it.seriesId == null })
+    val needsAuthors = form.creators.any { row ->
+        (row.createNew && row.newAuthorName.isNotBlank()) ||
+            (row.authorId != null && row.authorId !in loadedAuthorIds)
+    } || savedEntries.any { entry ->
+        val creators = entry.creators.ifEmpty { entry.authors.map { EntryCreator(name = it) } }
+        creators.any { it.id == null && it.name.trim().lowercase() !in loadedAuthorNames }
+    }
+    val authors = logSeriesSaveTime("fetch authors") {
+        if (needsAuthors) viewModel.getAuthors() else form.loadedAuthors
+    }
     val knownAuthors = authors.associate { it.name.trim().lowercase() to it.id }.toMutableMap()
     val authorNames = authors.associate { it.id to it.name.trim().lowercase() }.toMutableMap()
 
@@ -62,17 +79,19 @@ internal suspend fun saveMediaEntry(
         mergeTarget != null -> mergeTarget.seriesId
         form.seriesId != null -> form.seriesId
         !form.newSeries?.title.isNullOrBlank() ->
-            viewModel.createSeries(CreateSeriesCommand(title = form.newSeries.title.trim())).id
+            logSeriesSaveTime("create series") {
+                viewModel.createSeries(CreateSeriesCommand(title = form.newSeries.title.trim())).id
+            }
         else -> null
     }
 
     val importedCreatorIds = mutableMapOf<String, String>()
-    val resolvedCreators: List<Pair<String, String>> = form.creators.map { row ->
+    val resolvedCreators: List<Pair<String, String>> = logSeriesSaveTime("resolve creators") { form.creators.map { row ->
         val id = if (row.createNew && row.newAuthorName.isNotBlank()) {
             val name = row.newAuthorName.trim()
             val key = name.lowercase()
             val existingId = knownAuthors[key] ?: importedCreatorIds[key]
-            existingId ?: viewModel.createAuthor(name).id.also {
+            existingId ?: logSeriesSaveTime("create author") { viewModel.createAuthor(name) }.id.also {
                 importedCreatorIds[key] = it
                 authorNames[it] = key
             }
@@ -80,19 +99,19 @@ internal suspend fun saveMediaEntry(
             row.authorId
         }
         checkNotNull(id) { "Could not resolve creator." } to row.role
-    }
-    val resolvedPlatformId = mergeTarget?.platformId ?: form.platformId ?: viewModel.createPlatform(
+    } }
+    val resolvedPlatformId = mergeTarget?.platformId ?: form.platformId ?: logSeriesSaveTime("create platform") { viewModel.createPlatform(
         CreatePlatformCommand(
             name = form.newPlatform!!.name,
             websiteUrl = form.newPlatform.websiteUrl,
             logoUrl = form.newPlatform.logoUrl
         )
-    ).id
+    ).id }
 
     form.linkExistingEntryToSeriesId?.let {
         val existingMatch = groupedMatch
         if (existingMatch != null && existingMatch.seriesId == null && resolvedSeriesId != null) {
-            viewModel.updateMediaEntry(
+            logSeriesSaveTime("link existing entry to series") { viewModel.updateMediaEntry(
                 id = existingMatch.id,
                 request = UpdateEntryCommand(
                     title = existingMatch.title,
@@ -110,13 +129,13 @@ internal suspend fun saveMediaEntry(
                 ),
                 creators = groupedCreators,
                 alternativeTitles = existingMatch.alternativeTitles
-            )
+            ) }
         }
     }
 
     val targetUpdateId = editorEntry?.id ?: mergeTarget?.id
     if (targetUpdateId == null) {
-        val created = viewModel.createMediaEntry(
+        val created = logSeriesSaveTime("create entry") { viewModel.createMediaEntry(
             CreateEntryCommand(
                 seriesId = resolvedSeriesId,
                 title = form.title,
@@ -133,14 +152,16 @@ internal suspend fun saveMediaEntry(
             ),
             resolvedCreators,
             form.alternativeTitles
-        )
+        ) }
         onCreated(created.id)
         if (importedMangaBakaId != null && mangaBakaLinkUrl != null) {
-            mangaBaka.linkImportedMangaBakaEntry(importedMangaBakaId, created.id, form.unitName, mangaBakaLinkUrl)
+            logSeriesSaveTime("schedule MangaBaka link") {
+                mangaBaka.linkImportedMangaBakaEntry(importedMangaBakaId, created.id, form.unitName, mangaBakaLinkUrl)
+            }
         }
     } else {
         val mergedAliases = mergeTarget?.let { mergeEntryAliases(it, form.title, form.alternativeTitles) }
-        viewModel.updateMediaEntry(
+        logSeriesSaveTime("update entry") { viewModel.updateMediaEntry(
             id = targetUpdateId,
             request = UpdateEntryCommand(
                 title = mergeTarget?.title ?: form.title,
@@ -158,11 +179,13 @@ internal suspend fun saveMediaEntry(
             ),
             creators = mergeEntryCreators(existingCreators, resolvedCreators, authorNames),
             alternativeTitles = mergedAliases ?: form.alternativeTitles
-        )
+        ) }
         if (importedMangaBakaId != null && mangaBakaLinkUrl != null) {
-            mangaBaka.linkImportedMangaBakaEntry(
-                importedMangaBakaId, targetUpdateId, mergeTarget?.unitName ?: form.unitName, mangaBakaLinkUrl
-            )
+            logSeriesSaveTime("schedule MangaBaka link") {
+                mangaBaka.linkImportedMangaBakaEntry(
+                    importedMangaBakaId, targetUpdateId, mergeTarget?.unitName ?: form.unitName, mangaBakaLinkUrl
+                )
+            }
         }
     }
     AppLogger.info("[MediaEntrySave] Entry save completed")

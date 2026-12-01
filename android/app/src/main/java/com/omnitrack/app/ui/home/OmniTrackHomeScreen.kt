@@ -66,6 +66,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.omnitrack.app.data.AppLogger
+import com.omnitrack.app.data.logSeriesSaveTime
+import com.omnitrack.app.data.withSeriesSaveLogging
 import com.omnitrack.app.domain.model.MediaEntry
 import com.omnitrack.app.domain.model.MediaType
 import com.omnitrack.app.domain.model.ProgressSource
@@ -543,35 +546,41 @@ fun OmniTrackHomeScreen(
                     val mangaBakaLinkUrl = scrapedPrefill?.draft?.sourceUrl
                         ?.takeIf { mangaBakaSeriesId(it) != null } ?: importedUrl
                     refreshScope.launch {
-                        var createdEntryId: String? = null
-                        try {
-                            saveMediaEntry(
-                                viewModel, mangaBaka, form, editorEntry, mediaEntries, importedMangaBakaId, mangaBakaLinkUrl
-                            ) { createdEntryId = it }
-                            showEntryEditor = false
-                            scrapedPrefill = null
-                            viewModel.refreshData()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            Log.e("OmniTrackHomeScreen", "Failed to save entry", e)
-                            if (e is PartialMediaEntryCreateException || createdEntryId != null) {
-                                showEntryEditor = false
-                                scrapedPrefill = null
-                                partialCreateMessage = if (e is PartialMediaEntryCreateException) {
-                                    e.message
-                                } else {
-                                    "Entry $createdEntryId was created, but linking failed. Check the library and link it manually before retrying: ${e.message ?: "Unknown error"}"
+                        withSeriesSaveLogging("home entry", form.saveTiming) {
+                            var createdEntryId: String? = null
+                            try {
+                                saveMediaEntry(
+                                    viewModel, mangaBaka, form, editorEntry, mediaEntries, importedMangaBakaId, mangaBakaLinkUrl
+                                ) { createdEntryId = it }
+                                logSeriesSaveTime("close entry editor and schedule library refresh") {
+                                    showEntryEditor = false
+                                    scrapedPrefill = null
+                                    viewModel.refreshData()
                                 }
-                            } else {
-                                Toast.makeText(
-                                    context,
-                                    "Save failed: ${e.message ?: "Unknown error"}",
-                                    Toast.LENGTH_LONG
-                                ).show()
+                            } catch (e: CancellationException) {
+                                form.saveTiming.markFailed()
+                                throw e
+                            } catch (e: Exception) {
+                                form.saveTiming.markFailed()
+                                Log.e("OmniTrackHomeScreen", "Failed to save entry", e)
+                                if (e is PartialMediaEntryCreateException || createdEntryId != null) {
+                                    showEntryEditor = false
+                                    scrapedPrefill = null
+                                    partialCreateMessage = if (e is PartialMediaEntryCreateException) {
+                                        e.message
+                                    } else {
+                                        "Entry $createdEntryId was created, but linking failed. Check the library and link it manually before retrying: ${e.message ?: "Unknown error"}"
+                                    }
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        "Save failed: ${e.message ?: "Unknown error"}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            } finally {
+                                savingEntry = false
                             }
-                        } finally {
-                            savingEntry = false
                         }
                     }
                 }

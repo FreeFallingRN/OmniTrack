@@ -59,6 +59,9 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
+import com.omnitrack.app.data.AppLogger
+import com.omnitrack.app.data.logSeriesSaveTime
+import com.omnitrack.app.data.withSeriesSaveLogging
 import com.omnitrack.app.domain.model.Author
 import com.omnitrack.app.domain.model.CreatePlatformCommand
 import com.omnitrack.app.domain.model.CreateSeriesCommand
@@ -398,25 +401,30 @@ fun LibraryManagementScreen(
             },
             onSave = { form ->
                 scope.launch {
-                    try {
-                        if (selectedSeries == null) {
-                            viewModel.createSeries(
-                                CreateSeriesCommand(
-                                    title = form.title,
-                                    rating = form.rating
-                                )
-                            )
-                        } else {
-                            viewModel.updateSeries(
-                                selectedSeries!!.id,
-                                form.title,
-                                form.rating
-                            )
+                    withSeriesSaveLogging("series editor", form.saveTiming) {
+                        try {
+                            if (selectedSeries == null) {
+                                logSeriesSaveTime("create series") { viewModel.createSeries(
+                                    CreateSeriesCommand(
+                                        title = form.title,
+                                        rating = form.rating
+                                    )
+                                ) }
+                            } else {
+                                logSeriesSaveTime("update series") { viewModel.updateSeries(
+                                    selectedSeries!!.id,
+                                    form.title,
+                                    form.rating
+                                ) }
+                            }
+                            logSeriesSaveTime("close series editor and request reload") {
+                                showSeriesEditor = false
+                                reloadToken++
+                            }
+                        } catch (e: Exception) {
+                            form.saveTiming.markFailed()
+                            error = e.message ?: "Could not save series"
                         }
-                        showSeriesEditor = false
-                        reloadToken++
-                    } catch (e: Exception) {
-                        error = e.message ?: "Could not save series"
                     }
                 }
             }
