@@ -26,9 +26,11 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
@@ -54,6 +56,8 @@ class SeriesViewModel(
     private val periodOffsetFlow = MutableStateFlow(0)
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+    private val _trackerUpdates = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val trackerUpdates = _trackerUpdates.asSharedFlow()
     private val _refreshError = MutableStateFlow<String?>(null)
     val refreshError: StateFlow<String?> = _refreshError.asStateFlow()
     private var trackerRefreshRequested = false
@@ -302,6 +306,7 @@ class SeriesViewModel(
         viewModelScope.launch {
             val issues = mutableListOf<String>()
             val messages = mutableListOf<String>()
+            var trackerUpdated = false
             try {
                 suspend fun syncIfRequested() {
                     if (!trackerRefreshRequested) return
@@ -309,6 +314,7 @@ class SeriesViewModel(
                     trackerRefreshRunning = true
                     try {
                         val summary = TrackerSyncCoordinator(appContext, repository).sync(TrackerSyncTrigger.PULL)
+                        trackerUpdated = summary.updated > 0
                         AppLogger.info("[SeriesViewModel] Tracker refresh completed")
                         messages.add(summary.toToastMessage())
                         summary.issueMessage()?.let(issues::add)
@@ -352,6 +358,7 @@ class SeriesViewModel(
                 trackerRefreshRunning = false
                 trackerRefreshCompleted = false
                 _isRefreshing.value = false
+                if (trackerUpdated) _trackerUpdates.tryEmit(Unit)
             }
         }
     }

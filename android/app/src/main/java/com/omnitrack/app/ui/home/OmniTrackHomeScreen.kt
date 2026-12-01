@@ -370,6 +370,7 @@ fun OmniTrackHomeScreen(
                             sortOption = settingsState.sortOption,
                             sortDescending = settingsState.sortDescending,
                             onSortChanged = settings::setLibrarySort,
+                            trackerUpdates = viewModel.trackerUpdates,
                             onRefresh = { viewModel.refreshData(syncTrackers = true) },
                             onSelectEntry = { selectedEntryForDetail = it }
                         )

@@ -15,6 +15,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -59,6 +60,7 @@ import com.omnitrack.app.ui.components.TrackedMediaRow
 import com.omnitrack.app.utils.LibrarySortOption
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -79,6 +81,7 @@ fun HomeLibraryContent(
     sortOption: LibrarySortOption,
     sortDescending: Boolean,
     onSortChanged: (LibrarySortOption, Boolean) -> Unit,
+    trackerUpdates: SharedFlow<Unit>,
     onRefresh: () -> Unit,
     onSelectEntry: (MediaEntry) -> Unit
 ) {
@@ -369,6 +372,16 @@ fun HomeLibraryContent(
                 .onSizeChanged { pageWidth = it.width }
         ) {
             val page: @Composable (MediaType, UserStatus) -> Unit = { mediaType, status ->
+                val listState = rememberLazyListState()
+                val shouldScrollToTop by rememberUpdatedState(
+                    sortOption == LibrarySortOption.LAST_UPDATED &&
+                        mediaType == selectedTabMediaType && status == selectedUserStatus
+                )
+                LaunchedEffect(trackerUpdates, listState) {
+                    trackerUpdates.collect {
+                        if (shouldScrollToTop) listState.requestScrollToItem(0)
+                    }
+                }
                 val filteredList = remember(mediaEntries, mediaType, status, searchQuery, selectedPublishingStatus, sortOption, sortDescending) {
                     mediaEntries.filter { entry ->
                         if (isSearching) {
@@ -407,6 +420,7 @@ fun HomeLibraryContent(
                     } else {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
+                            state = listState,
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             items(filteredList, key = { it.id }) { entry ->
