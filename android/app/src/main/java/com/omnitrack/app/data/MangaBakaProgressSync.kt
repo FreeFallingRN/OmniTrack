@@ -1,5 +1,6 @@
 package com.omnitrack.app.data
 
+import android.os.SystemClock
 import com.omnitrack.app.domain.model.MediaType
 import com.omnitrack.app.domain.model.UserStatus
 import com.omnitrack.app.domain.repository.SeriesRepository
@@ -37,21 +38,35 @@ class MangaBakaProgressSync(
         }
     }
 
-    private suspend fun syncMangaBakaProgressLocked(): MangaBakaSyncResult =
-        withLinkLock {
+    private suspend fun syncMangaBakaProgressLocked(): MangaBakaSyncResult {
+        val lockStartedAt = SystemClock.elapsedRealtime()
+        return withLinkLock {
+            AppLogger.info("[MangaBakaSync] link_lock_wait=${SystemClock.elapsedRealtime() - lockStartedAt}ms")
             val credentials = preferences.read()
             check(credentials.accessToken.isNotBlank() && credentials.userId.isNotBlank()) {
                 "Connect your MangaBaka account first"
             }
             val links = preferences.links(credentials.userId)
             check(links.isNotEmpty()) { "Link a MangaBaka title first" }
+            val pendingStartedAt = SystemClock.elapsedRealtime()
             pushPendingLocked(credentials, links)
+            val pendingMs = SystemClock.elapsedRealtime() - pendingStartedAt
+            val entriesStartedAt = SystemClock.elapsedRealtime()
             val entries = repository.getMediaEntriesStream().first().associateBy { it.id }
+            val entriesMs = SystemClock.elapsedRealtime() - entriesStartedAt
+            val fetchStartedAt = SystemClock.elapsedRealtime()
             val titles = service.library(credentials)
+            val fetchMs = SystemClock.elapsedRealtime() - fetchStartedAt
+            check(preferences.read() == credentials && preferences.links(credentials.userId) == links) {
+                "MangaBaka account or link changed during sync; try again"
+            }
+            val matchStartedAt = SystemClock.elapsedRealtime()
             val titlesById = titles.groupBy { it.series.id }
+            val linkCounts = links.values.groupingBy { it.entryId }.eachCount()
             val skipped = mutableListOf<String>()
             val errors = mutableListOf<String>()
             var updated = 0
+            var repositoryNanos = 0L
             for ((seriesId, link) in links) {
                 val entry = entries[link.entryId]
                 val candidates = titlesById[seriesId].orEmpty()
@@ -66,7 +81,7 @@ class MangaBakaProgressSync(
                     candidates.single().series.type == "novel" -> "${entry.title}: MangaBaka title is a novel"
                     candidates.single().series.type !in setOf("manga", "manhwa", "manhua", "oel", "other") ->
                         "${entry.title}: unsupported MangaBaka media type"
-                    links.count { it.value.entryId == link.entryId } > 1 ->
+                    linkCounts.getValue(link.entryId) > 1 ->
                         "${entry.title}: multiple MangaBaka links point to this entry"
                     else -> null
                 }
@@ -95,14 +110,16 @@ class MangaBakaProgressSync(
                     continue
                 }
                 try {
-                    check(preferences.read() == credentials &&
-                        preferences.links(credentials.userId)[seriesId] == link) {
-                        "MangaBaka account or link changed during sync; try again"
-                    }
-                    if (repository.updateMangaBakaChapterIfHigher(
+                    val persistenceStartedAt = SystemClock.elapsedRealtimeNanos()
+                    val changed = try {
+                        repository.updateMangaBakaChapterIfHigher(
                             current.id, chapter.toDouble(), total != null && progress >= total,
-                            title.series.status
-                        )) updated++
+                            title.series.status, linkKey = "${credentials.userId}:$seriesId"
+                        )
+                    } finally {
+                        repositoryNanos += SystemClock.elapsedRealtimeNanos() - persistenceStartedAt
+                    }
+                    if (changed) updated++
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -110,8 +127,14 @@ class MangaBakaProgressSync(
                     errors.add("${current.title}: ${e.message ?: "sync failed"}")
                 }
             }
+            AppLogger.info(
+                "[MangaBakaSync] pending=${pendingMs}ms entries=${entriesMs}ms fetch=${fetchMs}ms " +
+                    "match_apply=${SystemClock.elapsedRealtime() - matchStartedAt}ms repository_in_match=${repositoryNanos / 1_000_000}ms " +
+                    "links=${links.size} titles=${titles.size}"
+            )
             MangaBakaSyncResult(titles, updated, skipped, errors)
         }
+    }
 
     suspend fun pushPendingStatuses() = withContext(Dispatchers.IO) {
         withLinkLock {
@@ -123,11 +146,12 @@ class MangaBakaProgressSync(
     }
 
     private suspend fun pushPendingLocked(credentials: MangaBakaCredentials, links: Map<Long, MangaBakaLink>) {
-        repository.resolvePendingTrackerStatuses("mangabaka", links.entries.groupBy(
+        val pending = repository.resolvePendingTrackerStatuses("mangabaka", links.entries.groupBy(
             { it.value.entryId }, { "${credentials.userId}:${it.key}" }
         ))
         for ((seriesId, link) in links) {
             val key = "${credentials.userId}:$seriesId"
+            if ((link.entryId to key) !in pending) continue
             while (true) {
                 val value = repository.pendingTrackerStatus(link.entryId, "mangabaka_status", key) ?: break
                 val status = UserStatus.entries.firstOrNull { it.value == value }

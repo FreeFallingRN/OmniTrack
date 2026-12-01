@@ -1,6 +1,7 @@
 package com.omnitrack.app.worker
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -42,6 +43,7 @@ class TrackerSyncWorker(context: Context, params: WorkerParameters) : CoroutineW
 
         internal suspend fun run(context: Context): Result {
             val appContext = context.applicationContext
+            val startedAt = SystemClock.elapsedRealtime()
             return try {
                 val database = AppDatabase.getInstance(appContext)
                 val repository = SeriesRepositoryImpl(
@@ -65,6 +67,8 @@ class TrackerSyncWorker(context: Context, params: WorkerParameters) : CoroutineW
             } catch (e: Exception) {
                 AppLogger.error("Periodic sync failed", e)
                 Result.retry()
+            } finally {
+                AppLogger.info("[TrackerSyncWorker] total=${SystemClock.elapsedRealtime() - startedAt}ms")
             }
         }
     }

@@ -305,23 +305,28 @@ class SeriesRepositoryImpl(
         }
     }
 
-    override suspend fun resolvePendingTrackerStatuses(service: String, links: Map<String, List<String>>) {
+    override suspend fun resolvePendingTrackerStatuses(
+        service: String, links: Map<String, List<String>>
+    ): Set<Pair<String, String>> =
         progressMutex.withLock {
             val pending = database.pendingMutationDao()
             database.withTransaction {
-                for (mutation in pending.getAll().filter { it.kind == "${service}_unresolved" }) {
+                val mutations = pending.getAll()
+                val statusKeys = mutations.filter { it.kind == "${service}_status" }
+                    .mapTo(mutableSetOf()) { it.entryId to it.activityDate }
+                for (mutation in mutations.filter { it.kind == "${service}_unresolved" }) {
                     val keys = links[mutation.entryId].orEmpty()
                     if (keys.isEmpty()) continue
                     for (key in keys) {
-                        if (pending.get(mutation.entryId, "${service}_status", key) == null) {
+                        if (statusKeys.add(mutation.entryId to key)) {
                             pending.upsert(PendingMutation(mutation.entryId, "${service}_status", key, mutation.userStatus))
                         }
                     }
                     pending.delete(mutation.entryId, mutation.kind, mutation.activityDate)
                 }
+                statusKeys
             }
         }
-    }
 
     override suspend fun updateMangaBakaUrl(id: String, sourceUrl: String): Unit = progressMutex.withLock {
         val entry = mediaEntryDao.getEntryById(id) ?: error("Entry no longer exists")
@@ -329,7 +334,9 @@ class SeriesRepositoryImpl(
         mediaEntryDao.insertAll(listOf(entry.copy(sourceUrl = sourceUrl)))
     }
 
-    override suspend fun updateAniListUrl(id: String, sourceUrl: String): Boolean = progressMutex.withLock {
+    override suspend fun updateAniListUrl(
+        id: String, sourceUrl: String, retryPending: Boolean
+    ): Boolean = progressMutex.withLock {
         val entry = checkNotNull(mediaEntryDao.getEntryById(id)) { "Entry no longer exists" }
         val changed = entry.sourceUrl != sourceUrl
         if (changed) {
@@ -338,7 +345,7 @@ class SeriesRepositoryImpl(
                 database.pendingMutationDao().upsert(PendingMutation(id, "anilist_url"))
             }
         }
-        retryPendingMutations()
+        if (retryPending) retryPendingMutations()
         changed
     }
 
@@ -633,7 +640,8 @@ class SeriesRepositoryImpl(
         id: String,
         newProgress: Double,
         initial: Boolean,
-        status: String?
+        status: String?,
+        linkKey: String?
     ): Boolean =
         recordProgressInternal(
             id = id,
@@ -647,11 +655,15 @@ class SeriesRepositoryImpl(
                         current.unitName.trim().equals("episodes", true))) {
                     "${current.title} can no longer sync from AniList"
                 }
-                val credentials = aniListPreferences.read()
-                val links = if (credentials.userId > 0) appPreferences.aniListLinks(credentials.userId) else emptyMap()
-                val statusPending = links.any { (mediaId, link) ->
-                    link.entryId == id && database.pendingMutationDao()
-                        .get(id, "anilist_status", "${credentials.userId}:$mediaId") != null
+                val statusPending = if (linkKey != null) {
+                    database.pendingMutationDao().get(id, "anilist_status", linkKey) != null
+                } else {
+                    val credentials = aniListPreferences.read()
+                    val links = if (credentials.userId > 0) appPreferences.aniListLinks(credentials.userId) else emptyMap()
+                    links.any { (mediaId, link) ->
+                        link.entryId == id && database.pendingMutationDao()
+                            .get(id, "anilist_status", "${credentials.userId}:$mediaId") != null
+                    }
                 }
                 val targetStatus = when (if (statusPending) null else status?.uppercase()) {
                     "CURRENT", "REPEATING" -> "in_progress"
@@ -672,7 +684,8 @@ class SeriesRepositoryImpl(
     override suspend fun updateAniListMetadata(
         id: String,
         coverUrl: String?,
-        totalEpisodes: Int?
+        totalEpisodes: Int?,
+        retryPending: Boolean
     ): Boolean = progressMutex.withLock {
         val current = checkNotNull(mediaEntryDao.getEntryById(id)) { "Linked entry $id no longer exists" }
         check(current.type == MediaType.ANIME.value &&
@@ -692,12 +705,12 @@ class SeriesRepositoryImpl(
                 if (cover != null) database.pendingMutationDao().upsert(PendingMutation(id, "anilist_cover"))
             }
         }
-        retryPendingMutations()
+        if (retryPending) retryPendingMutations()
         changed
     }
 
     override suspend fun updateMangaBakaChapterIfHigher(
-        id: String, newProgress: Double, completed: Boolean, seriesStatus: String?
+        id: String, newProgress: Double, completed: Boolean, seriesStatus: String?, linkKey: String?
     ): Boolean = recordProgressInternal(
         id = id,
         computeTarget = { current ->
@@ -708,11 +721,15 @@ class SeriesRepositoryImpl(
                 "${current.title} can no longer sync from MangaBaka"
             }
             if (newProgress > current.currentUnit) {
-                val credentials = mangaBakaPreferences.read()
-                val links = if (credentials.userId.isNotBlank()) mangaBakaPreferences.links(credentials.userId) else emptyMap()
-                val statusPending = links.any { (seriesId, link) ->
-                    link.entryId == id && database.pendingMutationDao()
-                        .get(id, "mangabaka_status", "${credentials.userId}:$seriesId") != null
+                val statusPending = if (linkKey != null) {
+                    database.pendingMutationDao().get(id, "mangabaka_status", linkKey) != null
+                } else {
+                    val credentials = mangaBakaPreferences.read()
+                    val links = if (credentials.userId.isNotBlank()) mangaBakaPreferences.links(credentials.userId) else emptyMap()
+                    links.any { (seriesId, link) ->
+                        link.entryId == id && database.pendingMutationDao()
+                            .get(id, "mangabaka_status", "${credentials.userId}:$seriesId") != null
+                    }
                 }
                 val shouldCompleteSeries = !statusPending && completed &&
                     seriesStatus?.trim()?.lowercase() in setOf("completed", "cancelled")

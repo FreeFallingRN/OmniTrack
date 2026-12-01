@@ -51,7 +51,9 @@ interface SeriesRepository {
     suspend fun updateEntryStatus(id: String, status: String)
     suspend fun pendingTrackerStatus(id: String, service: String, linkKey: String): String?
     suspend fun clearPendingTrackerStatus(id: String, service: String, linkKey: String, status: String)
-    suspend fun resolvePendingTrackerStatuses(service: String, links: Map<String, List<String>>)
+    suspend fun resolvePendingTrackerStatuses(
+        service: String, links: Map<String, List<String>>
+    ): Set<Pair<String, String>>
     suspend fun updateProgress(
         id: String,
         newProgress: Double,
@@ -64,15 +66,19 @@ interface SeriesRepository {
         id: String,
         newProgress: Double,
         initial: Boolean,
-        status: String? = null
+        status: String? = null,
+        linkKey: String? = null
     ): Boolean
-    suspend fun updateAniListMetadata(id: String, coverUrl: String?, totalEpisodes: Int?): Boolean
-    suspend fun updateAniListUrl(id: String, sourceUrl: String): Boolean
+    suspend fun updateAniListMetadata(
+        id: String, coverUrl: String?, totalEpisodes: Int?, retryPending: Boolean = true
+    ): Boolean
+    suspend fun updateAniListUrl(id: String, sourceUrl: String, retryPending: Boolean = true): Boolean
     suspend fun updateMangaBakaChapterIfHigher(
         id: String,
         newProgress: Double,
         completed: Boolean,
-        seriesStatus: String? = null
+        seriesStatus: String? = null,
+        linkKey: String? = null
     ): Boolean
     suspend fun incrementProgress(
         id: String,

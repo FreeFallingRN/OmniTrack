@@ -2,6 +2,7 @@ package com.omnitrack.app.utils
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import androidx.documentfile.provider.DocumentFile
 import com.omnitrack.app.data.AppLogger
 import com.omnitrack.app.data.MangaBakaPreferences
@@ -133,7 +134,7 @@ class MoonReaderSync(context: Context, private val repository: SeriesRepository)
 
     suspend fun sync(manual: Boolean, notify: suspend (String) -> Unit): MoonReaderSyncResult {
         val result = try {
-            syncFlight.run { syncLocked(notify) }
+            syncFlight.run { syncLocked(notify, SystemClock.elapsedRealtime()) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -159,7 +160,9 @@ class MoonReaderSync(context: Context, private val repository: SeriesRepository)
         return result
     }
 
-    private suspend fun syncLocked(notify: suspend (String) -> Unit) = MangaBakaProgressSync.withLinkLock {
+    private suspend fun syncLocked(notify: suspend (String) -> Unit, lockStartedAt: Long) = MangaBakaProgressSync.withLinkLock {
+        AppLogger.info("[MoonReaderSync] link_lock_wait=${SystemClock.elapsedRealtime() - lockStartedAt}ms")
+        val preparationStartedAt = SystemClock.elapsedRealtime()
         val folder = prefs.getString(OmniTrackPreferenceKeys.MoonReaderFolder)
         if (folder == null) {
             return@withLinkLock MoonReaderSyncResult(0, 1, 0, listOf("Choose a folder first"))
@@ -215,7 +218,9 @@ class MoonReaderSync(context: Context, private val repository: SeriesRepository)
                 0, skippedDetails.size, errors.size, skippedDetails + errors
             )
         }
+        AppLogger.info("[MoonReaderSync] prepare=${SystemClock.elapsedRealtime() - preparationStartedAt}ms entries=${entries.size} links=${links.size}")
         if (!hasFolderAccess(uri)) throw MoonReaderFolderAccessException(folder)
+        val scanStartedAt = SystemClock.elapsedRealtime()
         val scan = try {
             val readable = moonReaderProviderCall(10_000L) {
                 DocumentFile.fromTreeUri(context, uri)?.canRead() == true
@@ -227,6 +232,8 @@ class MoonReaderSync(context: Context, private val repository: SeriesRepository)
         } catch (e: SecurityException) {
             throw MoonReaderFolderAccessException(folder)
         }
+        AppLogger.info("[MoonReaderSync] scan=${SystemClock.elapsedRealtime() - scanStartedAt}ms files=${scan.filesScanned} matches=${scan.matches.size}")
+        val matchStartedAt = SystemClock.elapsedRealtime()
         val successfulMatches = linkedMapOf<String, MoonReaderMatch>()
         val progressUpdates = linkedMapOf<String, Double>()
         for (match in scan.matches) {
@@ -278,6 +285,8 @@ class MoonReaderSync(context: Context, private val repository: SeriesRepository)
           }
         }
 
+        AppLogger.info("[MoonReaderSync] evaluate=${SystemClock.elapsedRealtime() - matchStartedAt}ms updates=${progressUpdates.size}")
+        val persistenceStartedAt = SystemClock.elapsedRealtime()
         var updatedIds: Set<String>
         try {
             updatedIds = repository.updateMoonReaderChaptersIfHigher(progressUpdates)
@@ -302,6 +311,8 @@ class MoonReaderSync(context: Context, private val repository: SeriesRepository)
             }
         }
 
+        AppLogger.info("[MoonReaderSync] repository=${SystemClock.elapsedRealtime() - persistenceStartedAt}ms")
+        val stateStartedAt = SystemClock.elapsedRealtime()
         val editor = prefs.edit()
         for ((entryId, match) in successfulMatches) {
             val progress = match.progress
@@ -324,6 +335,7 @@ class MoonReaderSync(context: Context, private val repository: SeriesRepository)
             AppLogger.error("[MoonReaderSync] Could not save Moon+ Reader sync state", e)
             errors.addAll(successfulMatches.values.map { "${it.entry.title}: could not save sync state" })
         }
+        AppLogger.info("[MoonReaderSync] state=${SystemClock.elapsedRealtime() - stateStartedAt}ms updated=${updatedIds.size}")
         val updates = updatedIds.size
         if (stateSaved) {
             for (entryId in updatedIds) {

@@ -2,6 +2,7 @@ package com.omnitrack.app.utils
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import com.omnitrack.app.data.AppLogger
@@ -68,6 +69,7 @@ object MoonReaderImport {
         linkedFiles: Map<String, MoonReaderFile>? = null
     ): MoonReaderScan =
         withContext(Dispatchers.IO) {
+            val listingStartedAt = SystemClock.elapsedRealtime()
             val resolver = context.contentResolver
             val files = mutableListOf<FileInfo>()
             var problems = 0
@@ -132,6 +134,8 @@ object MoonReaderImport {
                 addFile(uri, name, null, null)
             }
 
+            val listingMs = SystemClock.elapsedRealtime() - listingStartedAt
+            val mappingStartedAt = SystemClock.elapsedRealtime()
             var ambiguous = 0
             var unmatched = 0
             val mappingProblems = mutableListOf<String>()
@@ -171,6 +175,8 @@ object MoonReaderImport {
             val filesToRead = if (linkedCandidates != null) {
                 linkedCandidates.values.distinctBy { it.uri }
             } else files
+            val mappingMs = SystemClock.elapsedRealtime() - mappingStartedAt
+            val readingStartedAt = SystemClock.elapsedRealtime()
             val semaphore = Semaphore(5)
             val results = coroutineScope {
                 filesToRead.map { file ->
@@ -201,6 +207,8 @@ object MoonReaderImport {
                     }
                 }.awaitAll()
             }
+            val readingMs = SystemClock.elapsedRealtime() - readingStartedAt
+            val matchingStartedAt = SystemClock.elapsedRealtime()
             problems += results.count { it.isEmpty() }
             val unreadable = filesToRead.zip(results).filter { it.second.isEmpty() }.map { it.first.name }
             val found = results.flatten()
@@ -261,6 +269,10 @@ object MoonReaderImport {
                     chosen
                 }
             }.sortedBy { it.entry.title.lowercase(Locale.ROOT) }
+            AppLogger.info(
+                "[MoonReaderImport] list=${listingMs}ms map=${mappingMs}ms read_parse=${readingMs}ms " +
+                    "match=${SystemClock.elapsedRealtime() - matchingStartedAt}ms files=${filesToRead.size} matches=${matches.size}"
+            )
             MoonReaderScan(
                 matches,
                 "Found ${found.size} positions in ${filesToRead.size} files; $unmatched unmatched, " +

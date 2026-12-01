@@ -71,6 +71,8 @@ class TrackerSyncCoordinator(
         } catch (e: Exception) {
             logDiagnostics(trigger, startedAt, null, e.message)
             throw e
+        } finally {
+            AppLogger.info("[TrackerSync] trigger=${trigger.value} total=${SystemClock.elapsedRealtime() - startedAt}ms")
         }
     }
 
@@ -115,6 +117,7 @@ class TrackerSyncCoordinator(
 
     private suspend fun syncSources(): TrackerSyncSummary {
         suspend fun attempt(name: String, action: suspend () -> TrackerSyncSourceResult?): TrackerSyncSourceResult? {
+            val startedAt = SystemClock.elapsedRealtime()
             try {
                 return action()
             } catch (e: CancellationException) {
@@ -124,6 +127,8 @@ class TrackerSyncCoordinator(
                 return TrackerSyncSourceResult(
                     name, 0, 0, 1, listOf(e.message ?: "sync failed")
                 )
+            } finally {
+                AppLogger.info("[TrackerSync] source=$name elapsed=${SystemClock.elapsedRealtime() - startedAt}ms")
             }
         }
 
