@@ -93,7 +93,7 @@ fun HomeLibraryContent(
     var offsetStatus by remember { mutableStateOf(selectedUserStatus) }
     var settlingCommittedSwipe by remember { mutableStateOf(false) }
     var showFilterDialog by remember { mutableStateOf(false) }
-    val filterActive = selectedPublishingStatus != null ||
+    val filterActive = (!isSearching && selectedPublishingStatus != null) ||
         sortOption != LibrarySortOption.LAST_UPDATED ||
         sortDescending != LibrarySortOption.LAST_UPDATED.defaultDescending
 
@@ -277,7 +277,11 @@ fun HomeLibraryContent(
             ) {
                 Icon(
                     Icons.Default.FilterList,
-                    contentDescription = if (filterActive) "Filter and sort (active)" else "Filter and sort"
+                    contentDescription = when {
+                        isSearching && selectedPublishingStatus != null -> "Filter and sort (publishing filter paused)"
+                        filterActive -> "Filter and sort (active)"
+                        else -> "Filter and sort"
+                    }
                 )
             }
         }
@@ -294,7 +298,7 @@ fun HomeLibraryContent(
                         if (sortOption == option) !sortDescending else option.defaultDescending
                     )
                 },
-                filterTitle = "Publishing status",
+                filterTitle = if (isSearching) "Publishing status (paused while searching)" else "Publishing status",
                 filterItems = listOf<String?>(null) + PublishingStatus.values,
                 filterLabel = { it?.toDisplayLabel() ?: "All" },
                 selectedFilter = selectedPublishingStatus,
@@ -307,7 +311,7 @@ fun HomeLibraryContent(
 
         if (isSearching) {
             Text(
-                text = "Searching all types & statuses",
+                text = "Searching all types & statuses; filters paused",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 12.dp)
@@ -367,16 +371,16 @@ fun HomeLibraryContent(
             val page: @Composable (MediaType, UserStatus) -> Unit = { mediaType, status ->
                 val filteredList = remember(mediaEntries, mediaType, status, searchQuery, selectedPublishingStatus, sortOption, sortDescending) {
                     mediaEntries.filter { entry ->
-                        (selectedPublishingStatus == null || entry.publishingStatus == selectedPublishingStatus) &&
-                            if (isSearching) {
-                                entry.title.contains(searchQuery, ignoreCase = true) ||
-                                    entry.seriesTitle?.contains(searchQuery, ignoreCase = true) == true ||
-                                    entry.allAlternativeTitles.any { it.contains(searchQuery, ignoreCase = true) } ||
-                                    entry.authors.any { it.contains(searchQuery, ignoreCase = true) } ||
-                                    entry.creators.any { it.name.contains(searchQuery, ignoreCase = true) }
-                            } else {
+                        if (isSearching) {
+                            entry.title.contains(searchQuery, ignoreCase = true) ||
+                                entry.seriesTitle?.contains(searchQuery, ignoreCase = true) == true ||
+                                entry.allAlternativeTitles.any { it.contains(searchQuery, ignoreCase = true) } ||
+                                entry.authors.any { it.contains(searchQuery, ignoreCase = true) } ||
+                                entry.creators.any { it.name.contains(searchQuery, ignoreCase = true) }
+                        } else {
+                            (selectedPublishingStatus == null || entry.publishingStatus == selectedPublishingStatus) &&
                                 entry.type == mediaType && entry.userStatus == status
-                            }
+                        }
                     }.let { list ->
                         val base: Comparator<MediaEntry> = when (sortOption) {
                             LibrarySortOption.LAST_UPDATED -> compareBy { it.updatedAt }

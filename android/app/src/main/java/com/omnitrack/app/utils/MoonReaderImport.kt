@@ -50,9 +50,7 @@ data class MoonReaderScan(
 ) {
     val hasProblems: Boolean get() = skipped > 0 || errors > 0
 }
-data class MoonReaderFile(
-    val uri: String, val name: String, val lastModified: Long, val timestamp: Long, val fileSize: Long
-)
+data class MoonReaderFile(val uri: String, val name: String)
 
 object MoonReaderImport {
     private const val MAX_FILES = 4000
@@ -170,13 +168,8 @@ object MoonReaderImport {
                     }
                 }.toMap()
             }
-            val filesToRead = if (linkedFiles != null && linkedCandidates != null) {
-                linkedCandidates.filter { (id, file) ->
-                    val link = linkedFiles.getValue(id)
-                    file.uri.toString() != link.uri || file.name != link.name || file.lastModified == null ||
-                        file.lastModified <= 0 || file.lastModified != link.lastModified ||
-                        (file.fileSize ?: -1L) != link.fileSize || link.timestamp < 0
-                }.values.distinctBy { it.uri }
+            val filesToRead = if (linkedCandidates != null) {
+                linkedCandidates.values.distinctBy { it.uri }
             } else files
             val semaphore = Semaphore(5)
             val results = coroutineScope {

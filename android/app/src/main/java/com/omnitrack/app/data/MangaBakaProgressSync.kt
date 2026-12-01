@@ -27,7 +27,6 @@ class MangaBakaProgressSync(
         try {
             syncFlight.run { syncMangaBakaProgressLocked() }.also { result ->
                 AppLogger.info("[MangaBakaSync] Sync completed: ${result.updated} updated, ${result.skipped.size} skipped, ${result.errors.size} errors")
-                if (result.skipped.isNotEmpty()) AppLogger.warn("[MangaBakaSync] Skipped: ${result.skipped.joinToString("; ")}")
                 if (result.errors.isNotEmpty()) AppLogger.error("[MangaBakaSync] Sync reported ${result.errors.size} errors")
             }
         } catch (e: CancellationException) {

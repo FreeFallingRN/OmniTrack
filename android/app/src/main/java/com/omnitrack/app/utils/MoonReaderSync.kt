@@ -165,9 +165,20 @@ class MoonReaderSync(context: Context, private val repository: SeriesRepository)
             return@withLinkLock MoonReaderSyncResult(0, 1, 0, listOf("Choose a folder first"))
         }
         val uri = Uri.parse(folder)
-        val entries = repository.getMediaEntriesStream().first()
         val skippedDetails = mutableListOf<String>()
         val errors = mutableListOf<String>()
+        var entries = repository.getMediaEntriesStream().first()
+        if ((prefs.moonReaderLinkedEntryIds() - entries.map { it.id }.toSet()).isNotEmpty()) {
+            try {
+                repository.fetchFromSupabase()
+                entries = repository.getMediaEntriesStream().first()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLogger.error("[MoonReaderSync] Could not refresh missing linked entries", e)
+                errors.add("Could not refresh missing linked entries: ${e.message ?: "refresh failed"}")
+            }
+        }
         val entryIds = entries.map { it.id }.toSet()
         (prefs.moonReaderLinkedEntryIds() - entryIds).forEach {
             skippedDetails.add("Linked entry $it no longer exists")
@@ -192,12 +203,7 @@ class MoonReaderSync(context: Context, private val repository: SeriesRepository)
                     skippedDetails.add(issue)
                     return@mapNotNull null
                 }
-                entry.id to MoonReaderFile(
-                    fileUri, name,
-                    prefs.getLong(OmniTrackPreferenceKeys.moonReaderLastModified(entry.id), -1L),
-                    prefs.getLong(OmniTrackPreferenceKeys.moonReaderTimestamp(entry.id), -1L),
-                    prefs.getLong(OmniTrackPreferenceKeys.moonReaderFileSize(entry.id), -1L)
-                )
+                entry.id to MoonReaderFile(fileUri, name)
             } else {
                 if (fileUri != null || name != null) skippedDetails.add("${entry.title}: incomplete book link")
                 null
@@ -205,7 +211,9 @@ class MoonReaderSync(context: Context, private val repository: SeriesRepository)
         }.toMap()
         if (links.isEmpty()) {
             if (skippedDetails.isEmpty()) skippedDetails.add("No linked chapter entries")
-            return@withLinkLock MoonReaderSyncResult(0, skippedDetails.size, 0, skippedDetails)
+            return@withLinkLock MoonReaderSyncResult(
+                0, skippedDetails.size, errors.size, skippedDetails + errors
+            )
         }
         if (!hasFolderAccess(uri)) throw MoonReaderFolderAccessException(folder)
         val scan = try {
@@ -303,12 +311,6 @@ class MoonReaderSync(context: Context, private val repository: SeriesRepository)
                 editor.putLong(OmniTrackPreferenceKeys.moonReaderTimestamp(entryId), progress.timestamp)
                     .putInt(OmniTrackPreferenceKeys.moonReaderSpine(entryId), progress.spineChapterIndex)
             }
-            if (progress.lastModified != null && progress.lastModified > 0) {
-                editor.putLong(OmniTrackPreferenceKeys.moonReaderLastModified(entryId), progress.lastModified)
-            } else editor.remove(OmniTrackPreferenceKeys.moonReaderLastModified(entryId))
-            if (progress.fileSize != null && progress.fileSize >= 0) {
-                editor.putLong(OmniTrackPreferenceKeys.moonReaderFileSize(entryId), progress.fileSize)
-            } else editor.remove(OmniTrackPreferenceKeys.moonReaderFileSize(entryId))
         }
         var stateSaved = true
         try {

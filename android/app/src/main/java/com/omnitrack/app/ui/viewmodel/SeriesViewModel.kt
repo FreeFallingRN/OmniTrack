@@ -324,7 +324,6 @@ class SeriesViewModel(
                         trackerRefreshCompleted = true
                     }
                 }
-                syncIfRequested()
                 try {
                     repository.fetchFromSupabase()
                     AppLogger.info("[SeriesViewModel] Library refresh completed")
