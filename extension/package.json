@@ -1,13 +1,26 @@
 {
   "name": "@omnitrack/extension",
   "version": "1.0.0",
-  "description": "Planned OmniTrack Chrome / Chromium Manifest V3 browser extension (in progress)",
-  "dependencies": {},
+  "private": true,
+  "description": "OmniTrack Chrome / Chromium Manifest V3 browser extension",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
   "devDependencies": {
     "@types/chrome": "^0.0.308",
     "@types/node": "^22.13.4",
+    "@types/react": "^19.0.8",
+    "@types/react-dom": "^19.0.3",
     "typescript": "^5.7.3",
     "vite": "^6.2.0"
+  },
+  "allowScripts": {
+    "esbuild@0.25.12": true
   }
 }
-
