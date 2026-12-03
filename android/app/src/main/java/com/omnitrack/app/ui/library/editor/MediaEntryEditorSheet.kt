@@ -422,6 +422,11 @@ fun MediaEntryEditorSheet(
                                     val result = mediaLookup.scrape(url, type, requireFetchedMetadata = true).draft
                                     check(result.title.isNotBlank()) { "The source did not return a title." }
                                     rescraped = result
+                                    val platformHint = result.platformHint?.trim().orEmpty()
+                                    AppLogger.info(
+                                        if (platformHint.isNotEmpty()) "[Rescrape] Resolved platform: $platformHint"
+                                        else "[Rescrape] Platform unchanged: source returned no platform"
+                                    )
                                     AppLogger.info("[MediaEntryEditor] Rescrape completed for entry ${existing.id}")
                                 } catch (e: CancellationException) {
                                     throw e
@@ -797,6 +802,18 @@ fun MediaEntryEditorSheet(
         val fetchedCreators = draft.creators.map { it.name.trim() to it.role }.filter { it.first.isNotBlank() }
         val currentAliases = (altTitles + listOf(newAltTitle.trim()).filter { it.isNotBlank() }).distinct()
         val fetchedAliases = draft.alternativeTitles.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        val fetchedPlatform = draft.platformHint?.trim()?.takeIf { it.isNotBlank() }
+        val matchedPlatform = fetchedPlatform?.let { hint ->
+            platforms.firstOrNull { it.name.replace(" ", "").trim().equals(hint.replace(" ", ""), ignoreCase = true) }
+        }
+        val currentPlatform = if (createPlatform) newPlatformName
+        else platforms.firstOrNull { it.id == platformId }?.name
+            ?: existing?.platform?.takeIf { platformId != null && platformId == existing.platformId }.orEmpty()
+        val platformChanged = fetchedPlatform != null && if (matchedPlatform != null) {
+            createPlatform || matchedPlatform.id != platformId
+        } else {
+            !currentPlatform.replace(" ", "").trim().equals(fetchedPlatform.replace(" ", ""), ignoreCase = true)
+        }
         val changes = buildList {
             if (draft.title.isNotBlank() && draft.title != title) {
                 add(RescrapeChange(RescrapeField.TITLE, "Title", title, draft.title))
@@ -820,6 +837,9 @@ fun MediaEntryEditorSheet(
             if (fetchedAliases.isNotEmpty() && fetchedAliases != currentAliases) {
                 add(RescrapeChange(RescrapeField.ALIASES, "Alternative titles", currentAliases.joinToString(), fetchedAliases.joinToString()))
             }
+            if (platformChanged && fetchedPlatform != null) {
+                add(RescrapeChange(RescrapeField.PLATFORM, "Platform", currentPlatform, matchedPlatform?.name ?: fetchedPlatform))
+            }
         }
         RescrapePreviewDialog(
             changes = changes,
@@ -841,6 +861,18 @@ fun MediaEntryEditorSheet(
                     creatorRows = creatorRowsForNames(fetchedCreators, authors)
                     creatorDraft = CreatorFormRow()
                     editingCreator = null
+                }
+                if (RescrapeField.PLATFORM in selected && fetchedPlatform != null) {
+                    platformId = matchedPlatform?.id
+                    createPlatform = matchedPlatform == null
+                    if (matchedPlatform == null) {
+                        newPlatformName = fetchedPlatform
+                        newPlatformWebsiteUrl = ""
+                        newPlatformLogoUrl = ""
+                    }
+                    AppLogger.info("[Rescrape] Applied platform: ${matchedPlatform?.name ?: fetchedPlatform}")
+                } else {
+                    AppLogger.info("[Rescrape] Platform unchanged: ${if (platformChanged) "not selected" else "no new value"}")
                 }
                 rescraped = null
             }

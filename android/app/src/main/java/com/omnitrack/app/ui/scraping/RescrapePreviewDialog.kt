@@ -21,7 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
-internal enum class RescrapeField { TITLE, COVER, STATUS, CREATORS, ALIASES }
+internal enum class RescrapeField { TITLE, COVER, STATUS, CREATORS, ALIASES, PLATFORM }
 
 internal data class RescrapeChange(
     val field: RescrapeField,
