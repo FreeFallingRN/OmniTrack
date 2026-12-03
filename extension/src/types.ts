@@ -10,6 +10,12 @@ export interface LibraryPreferences {
   sort: LibrarySort;
 }
 
+export interface SupabaseConfig {
+  url: string;
+  apiKey: string;
+  accessToken?: string;
+}
+
 export interface LibraryEntry {
   id: string;
   series_id: string | null;

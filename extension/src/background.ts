@@ -79,7 +79,7 @@ function extractTabMetadata(): TabMetadata {
   }
 
   const statusValue = (value: string | null | undefined): PublishingStatus | null => {
-    switch (value?.trim().toLowerCase().replace(/^status\s*:\s*/, "")) {
+    switch (value?.replace(/\s+/g, " ").trim().toLowerCase().replace(/^status\s*:\s*/, "")) {
       case "ongoing": case "releasing": case "ongoing translation": case "in progress": return "releasing";
       case "completed": case "complete": case "completely translated": case "fully translated": return "completed";
       case "hiatus": case "on hiatus": case "inactive": return "hiatus";
@@ -88,26 +88,57 @@ function extractTabMetadata(): TabMetadata {
       default: return null;
     }
   };
-  let publishingStatus = statusValue(meta('meta[name="status"]'))
-    || statusValue(meta('meta[property="book:status"]'));
-  if (!publishingStatus) {
-    for (const element of document.querySelectorAll("td, th, dt, span, div, p")) {
-      if (element.children.length > 0) continue;
+  const labeledStatus = (): PublishingStatus | null => {
+    const statusLabelSelector = isRoyalRoad
+      ? "td, th, dt, dd, span, div, p, strong, b"
+      : "td, th, dt, span, div, p";
+    for (const element of document.querySelectorAll(statusLabelSelector)) {
       const text = element.textContent?.trim() ?? "";
-      publishingStatus = /^status\s*:/i.test(text) ? statusValue(text) : null;
-      if (!publishingStatus && /^status\s*:?\s*$/i.test(text)) {
-        publishingStatus = statusValue(element.nextElementSibling?.textContent)
-          || statusValue(element.parentElement?.nextElementSibling?.textContent);
+      if (element.children.length > 0 && !isRoyalRoad) continue;
+      if (/^status\s*:/i.test(text)) {
+        const status = statusValue(text);
+        if (status) return status;
       }
-      if (publishingStatus) break;
+      if (element.children.length === 0 && /^status\s*:?\s*$/i.test(text)) {
+        const status = statusValue(element.nextElementSibling?.textContent)
+          || statusValue(element.parentElement?.nextElementSibling?.textContent)
+          || (isRoyalRoad ? statusValue(element.parentElement?.textContent) : null);
+        if (status) return status;
+      }
     }
-  }
+    return null;
+  };
+  const royalRoadStatus = (): PublishingStatus | null => {
+    const labeled = labeledStatus();
+    if (labeled) return labeled;
+    const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (node.parentElement?.closest("script, style, noscript, template")) continue;
+      const text = node.textContent?.trim() ?? "";
+      if (/^(ongoing|completed|hiatus|inactive|dropped)$/i.test(text)) {
+        return statusValue(text);
+      }
+    }
+    return null;
+  };
+  let publishingStatus = (isRoyalRoad ? royalRoadStatus() : null)
+    || statusValue(meta('meta[name="status"]'))
+    || statusValue(meta('meta[property="book:status"]'))
+    || (isRoyalRoad ? statusValue(meta('meta[itemprop="status"]')) : null);
+  if (!publishingStatus && !isRoyalRoad) publishingStatus = labeledStatus();
   if (!publishingStatus) {
     const badgeSelector = isRoyalRoad
-      ? ".label, .badge, .status, .status-badge, .fic-header span"
+      ? ".label, .badge, .status, .status-badge, [itemprop='status'], .fiction-tag, .tags a, .fic-header span"
       : ".status, .status-badge, [itemprop='status']";
     for (const badge of document.querySelectorAll(badgeSelector)) {
       publishingStatus = statusValue(badge.textContent);
+      if (!publishingStatus && isRoyalRoad) {
+        publishingStatus = [...badge.querySelectorAll("*")]
+          .filter((child) => child.children.length === 0)
+          .map((child) => statusValue(child.textContent))
+          .find((status) => status !== null) ?? null;
+      }
       if (publishingStatus) break;
     }
   }

@@ -1,11 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  defaultLibraryPreferences, readLibraryCache, readLibraryPreferences, readPendingEntries,
-  writeLibraryCache, writeLibraryPreferences, writePendingEntries,
+  clearAllLibraryCaches, clearStoredSupabaseSessions, clearSupabaseConfig, defaultLibraryPreferences, readLibraryCache,
+  readLibraryPreferences, readPendingEntries, readSupabaseConfig, writeLibraryCache, writeLibraryPreferences,
+  writePendingEntries, writeSupabaseConfig,
 } from "./cache";
 import { displayLabel } from "./displayLabels";
-import { addEntryLink, createEntry, fetchLibrary, getSupabaseOrigin, updateEntrySourceUrl, updateEntryTracking } from "./supabase";
-import type { LibraryEntry, LibraryPreferences, LibrarySort, MediaType, PendingEntry, PublishingStatus, TabMetadata, TabMetadataResponse, UserStatus } from "./types";
+import {
+  addEntryLink, createEntry, fetchLibrary, getCacheUserId, getSupabaseOrigin, normalizeSupabaseConfig,
+  updateEntrySourceUrl, updateEntryTracking,
+} from "./supabase";
+import type { LibraryEntry, LibraryPreferences, LibrarySort, MediaType, PendingEntry, PublishingStatus, SupabaseConfig, TabMetadata, TabMetadataResponse, UserStatus } from "./types";
 
 const mediaTypes: MediaType[] = ["novel", "comic", "anime", "movie"];
 const statuses: UserStatus[] = ["planning", "in_progress", "paused", "completed", "dropped"];
@@ -56,6 +60,142 @@ function findMatches(entries: LibraryEntry[], title: string, sourceUrl: string):
 }
 
 export default function App() {
+  const [config, setConfig] = useState<SupabaseConfig | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [configurationBusy, setConfigurationBusy] = useState(false);
+  const [configurationError, setConfigurationError] = useState("");
+  const [editingConfiguration, setEditingConfiguration] = useState(false);
+  const [configurationRevision, setConfigurationRevision] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const saved = await readSupabaseConfig();
+        if (saved && active) {
+          setConfig(normalizeSupabaseConfig(saved));
+        }
+      } catch (cause) {
+        if (active) setConfigurationError(cause instanceof Error ? cause.message : "Could not read Supabase configuration.");
+      } finally {
+        if (active) setChecking(false);
+      }
+    })();
+    return () => { active = false; };
+  }, []);
+
+  async function saveConfiguration(nextConfig: SupabaseConfig) {
+    setConfigurationError("");
+    setConfigurationBusy(true);
+    try {
+      const normalized = normalizeSupabaseConfig(nextConfig);
+      const granted = await chrome.permissions.request({
+        origins: [`${getSupabaseOrigin(normalized.url)}/*`],
+      });
+      if (!granted) throw new Error("Grant access to your Supabase project to continue.");
+      const changed = !config || config.url !== normalized.url || config.apiKey !== normalized.apiKey ||
+        config.accessToken !== normalized.accessToken;
+      if (changed) {
+        await clearAllLibraryCaches();
+        await clearStoredSupabaseSessions();
+      }
+      await writeSupabaseConfig(normalized);
+      setConfig(normalized);
+      setConfigurationRevision((revision) => revision + 1);
+      setEditingConfiguration(false);
+    } catch (cause) {
+      setConfigurationError(cause instanceof Error ? cause.message : "Could not save Supabase configuration.");
+    } finally {
+      setConfigurationBusy(false);
+    }
+  }
+
+  async function resetConfiguration() {
+    setConfigurationError("");
+    setConfigurationBusy(true);
+    try {
+      await clearAllLibraryCaches();
+      await clearStoredSupabaseSessions();
+      await clearSupabaseConfig();
+      setConfig(null);
+      setEditingConfiguration(false);
+      setConfigurationRevision((revision) => revision + 1);
+      if (config) {
+        await chrome.permissions.remove({ origins: [`${getSupabaseOrigin(config.url)}/*`] });
+      }
+    } catch (cause) {
+      setConfigurationError(cause instanceof Error ? cause.message : "Could not reset the Supabase configuration.");
+    } finally {
+      setConfigurationBusy(false);
+    }
+  }
+
+  if (checking) return <main className="app"><p className="muted">Loading configuration...</p></main>;
+  if (!config || editingConfiguration) {
+    return (
+      <ConfigurationForm
+        key={configurationRevision}
+        initialConfig={config}
+        busy={configurationBusy}
+        error={configurationError}
+        onSave={saveConfiguration}
+        onReset={resetConfiguration}
+        onCancel={() => { setConfigurationError(""); setEditingConfiguration(false); }}
+      />
+    );
+  }
+  return (
+    <Library
+      key={`${getCacheUserId(config)}:${configurationRevision}`}
+      userId={getCacheUserId(config)}
+      supabaseOrigin={getSupabaseOrigin(config.url)}
+      onConfigure={() => { setConfigurationError(""); setEditingConfiguration(true); }}
+      configurationBusy={configurationBusy}
+    />
+  );
+}
+
+function ConfigurationForm({ initialConfig, busy, error, onSave, onReset, onCancel }: {
+  initialConfig: SupabaseConfig | null;
+  busy: boolean;
+  error: string;
+  onSave: (config: SupabaseConfig) => Promise<void>;
+  onReset: () => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [url, setUrl] = useState(initialConfig?.url ?? "");
+  const [apiKey, setApiKey] = useState(initialConfig?.apiKey ?? "");
+  const [accessToken, setAccessToken] = useState(initialConfig?.accessToken ?? "");
+
+  return (
+    <main className="app">
+      <header className="header"><div><p className="eyebrow">OMNITRACK</p><h1>{initialConfig ? "Connection" : "Connect"}</h1></div></header>
+      <form className="entry-form" onSubmit={(event) => {
+        event.preventDefault();
+        void onSave({ url, apiKey, accessToken });
+      }}>
+        <p className="description">Use your Supabase project URL and publishable or anon API key.</p>
+        <label>Project URL<input type="url" autoComplete="url" placeholder="https://project.supabase.co" value={url} onChange={(event) => setUrl(event.target.value)} required /></label>
+        <label>API key<input type="password" autoComplete="off" value={apiKey} onChange={(event) => setApiKey(event.target.value)} required /></label>
+        <label>Supabase access token (optional)<input type="password" autoComplete="off" value={accessToken} onChange={(event) => setAccessToken(event.target.value)} /></label>
+        <p className="description">Use a Supabase user JWT for signed-in RLS access, not a GitHub token. Replace it when it expires; never use a service-role key.</p>
+        {error && <p className="message error" role="alert">{error}</p>}
+        <div className="form-actions">
+          {initialConfig && <button className="secondary-button" type="button" onClick={() => void onReset()} disabled={busy}>Reset</button>}
+          {initialConfig && <button className="secondary-button" type="button" onClick={onCancel} disabled={busy}>Cancel</button>}
+          <button className="primary-button" type="submit" disabled={busy}>{busy ? "Saving..." : "Save"}</button>
+        </div>
+      </form>
+    </main>
+  );
+}
+
+function Library({ userId, supabaseOrigin, onConfigure, configurationBusy }: {
+  userId: string;
+  supabaseOrigin: string;
+  onConfigure: () => void;
+  configurationBusy: boolean;
+}) {
   const [entries, setEntries] = useState<LibraryEntry[]>([]);
   const [pendingEntries, setPendingEntries] = useState<PendingEntry[]>([]);
   const [query, setQuery] = useState("");
@@ -82,7 +222,7 @@ export default function App() {
   const [replaceSource, setReplaceSource] = useState(false);
 
   async function ensureSupabasePermission(requestPermission: boolean): Promise<boolean> {
-    const permission = { origins: [`${getSupabaseOrigin()}/*`] };
+    const permission = { origins: [`${supabaseOrigin}/*`] };
     if (requestPermission) {
       const granted = await chrome.permissions.request(permission);
       setHasSupabasePermission(granted);
@@ -105,7 +245,7 @@ export default function App() {
         return;
       }
       const latest = await fetchLibrary();
-      await writeLibraryCache(latest);
+      await writeLibraryCache(userId, latest);
       setEntries(latest);
       setNotice("");
     } catch (cause) {
@@ -127,7 +267,7 @@ export default function App() {
       .finally(() => {
         if (active) setPreferencesBusy(false);
       });
-    void Promise.all([readLibraryCache(), readPendingEntries()])
+    void Promise.all([readLibraryCache(userId), readPendingEntries(userId)])
       .then(([cached, pending]) => {
         if (!active) return;
         setEntries(cached);
@@ -154,9 +294,9 @@ export default function App() {
     void (async () => {
       try {
         if (await ensureSupabasePermission(false)) {
-          await refreshLibrary(false);
+          if (active) await refreshLibrary(false);
         } else {
-          setNotice("Connect to Supabase to load your library.");
+          if (active) setNotice("Connect to Supabase to load your library.");
         }
       } catch (cause) {
         if (active) setError(cause instanceof Error ? cause.message : "Could not connect to Supabase.");
@@ -237,6 +377,7 @@ export default function App() {
   const pinnedCoverUrl = pinnedEntry ? safeHttpUrl(pinnedEntry.cover_url ?? "") : null;
 
   async function beginAddFromTab() {
+    if (configurationBusy) return;
     setError("");
     setNotice("");
     setBusy(true);
@@ -247,7 +388,7 @@ export default function App() {
       })) as TabMetadataResponse;
       if (!response?.ok) throw new Error(response?.error ?? "Could not read the active tab.");
       const latest = await fetchLibrary();
-      await writeLibraryCache(latest);
+      await writeLibraryCache(userId, latest);
       setEntries(latest);
       setMetadata(response.metadata);
       setActiveTabMetadata(response.metadata);
@@ -271,7 +412,7 @@ export default function App() {
   }
 
   async function submitEntry(forceCreate = false) {
-    if (!metadata) return;
+    if (!metadata || configurationBusy) return;
     const url = safeHttpUrl(sourceUrl.trim());
     if (!title.trim()) {
       setError("Enter a title for this entry.");
@@ -334,7 +475,7 @@ export default function App() {
         updatedExisting = true;
         draft = { ...draft, targetEntryId: latestMatch.id };
         const drafts = [...pendingEntries.filter((pending) => pending.id !== draft.id), draft];
-        await writePendingEntries(drafts);
+        await writePendingEntries(userId, drafts);
         setPendingEntries(drafts);
         setEditingPendingId(draft.id);
         const alreadyLinked = [latestMatch.source_url, ...(latestMatch.external_urls ?? [])]
@@ -350,7 +491,7 @@ export default function App() {
       } else {
         draft = { ...draft, targetEntryId: undefined, forceCreate: true };
         const drafts = [...pendingEntries.filter((pending) => pending.id !== draft.id), draft];
-        await writePendingEntries(drafts);
+        await writePendingEntries(userId, drafts);
         setPendingEntries(drafts);
         setEditingPendingId(draft.id);
         entry = await createEntry(draft);
@@ -362,7 +503,7 @@ export default function App() {
         draft,
       ];
       try {
-        await writePendingEntries(failedDrafts);
+        await writePendingEntries(userId, failedDrafts);
         setPendingEntries(failedDrafts);
         setEditingPendingId(draft.id);
         setError(`${message} This entry was saved locally for retry.`);
@@ -383,8 +524,8 @@ export default function App() {
     setNotice(updatedExisting ? "Existing entry updated." : "Entry added to your library.");
     if (updatedExisting) setQuery(entry.title);
     try {
-      await writePendingEntries(remainingPending);
-      await writeLibraryCache(updated);
+      await writePendingEntries(userId, remainingPending);
+      await writeLibraryCache(userId, updated);
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Local storage failed.";
       setError(`Entry was saved, but the local cache could not be updated: ${message}`);
@@ -417,9 +558,12 @@ export default function App() {
           <p className="eyebrow">OMNITRACK</p>
           <h1>My library</h1>
         </div>
-        <button className="icon-button" onClick={() => void refreshLibrary(true)} disabled={busy} aria-label={hasSupabasePermission ? "Refresh library" : "Connect to Supabase"} title={hasSupabasePermission ? "Refresh library" : "Connect to Supabase"}>
-          {hasSupabasePermission ? "↻" : "Connect"}
-        </button>
+        <div className="header-actions">
+          <button className="icon-button" onClick={() => void refreshLibrary(true)} disabled={busy || configurationBusy} aria-label={hasSupabasePermission ? "Refresh library" : "Connect to Supabase"} title={hasSupabasePermission ? "Refresh library" : "Connect to Supabase"}>
+            {hasSupabasePermission ? "↻" : "Connect"}
+          </button>
+          <button className="icon-button" onClick={onConfigure} disabled={busy || configurationBusy}>Settings</button>
+        </div>
       </header>
 
       {pinnedEntry && (
@@ -449,7 +593,7 @@ export default function App() {
         </section>
       )}
 
-      <button className="add-button" onClick={() => void beginAddFromTab()} disabled={busy}>
+      <button className="add-button" onClick={() => void beginAddFromTab()} disabled={busy || configurationBusy}>
         + Add from current tab
       </button>
 
@@ -546,12 +690,12 @@ export default function App() {
               Cancel
             </button>
             {matches.length > 0 && (
-              <button type="button" className="secondary-button" disabled={busy}
+              <button type="button" className="secondary-button" disabled={busy || configurationBusy}
                 onClick={(event) => { if (event.currentTarget.form?.reportValidity()) void submitEntry(true); }}>
                 Create separate entry
               </button>
             )}
-            <button type="submit" className="primary-button" disabled={busy || (!pendingSeparate && matches.length > 1 && !matchedEntry)}>
+            <button type="submit" className="primary-button" disabled={busy || configurationBusy || (!pendingSeparate && matches.length > 1 && !matchedEntry)}>
               {pendingSeparate ? "Retry entry" : matches.length ? "Update entry" : "Add entry"}
             </button>
           </div>

@@ -1,39 +1,64 @@
-import type { LibraryEntry, PendingEntry } from "./types";
+import { readSupabaseConfig } from "./cache";
+import type { LibraryEntry, PendingEntry, SupabaseConfig } from "./types";
 
 const PAGE_SIZE = 1000;
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL?.trim().replace(/\/+$/, "");
-const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim();
-
-export function getSupabaseOrigin(): string {
-  if (!supabaseUrl || !anonKey) {
-    throw new Error("Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in extension/.env.local.");
-  }
-
+export function getSupabaseOrigin(value: string): string {
   let url: URL;
   try {
-    url = new URL(supabaseUrl);
+    url = new URL(value.trim().replace(/\/+$/, ""));
   } catch {
-    throw new Error("VITE_SUPABASE_URL must be a valid HTTPS Supabase project URL.");
+    throw new Error("Enter a valid HTTPS Supabase project URL.");
   }
   if (url.protocol !== "https:" || !url.hostname.endsWith(".supabase.co")) {
-    throw new Error("VITE_SUPABASE_URL must use an https://<project>.supabase.co URL.");
+    throw new Error("The project URL must use an https://<project>.supabase.co URL.");
   }
   if (url.pathname !== "/" || url.search || url.hash) {
-    throw new Error("VITE_SUPABASE_URL must be the project origin without a path or query.");
+    throw new Error("Enter the project URL without a path or query.");
   }
   return url.origin;
 }
 
-async function request(path: string, init: RequestInit = {}): Promise<Response> {
-  if (!supabaseUrl || !anonKey) {
-    throw new Error("Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in extension/.env.local.");
+export function normalizeSupabaseConfig(config: SupabaseConfig): SupabaseConfig {
+  const url = getSupabaseOrigin(config.url);
+  const apiKey = config.apiKey.trim();
+  if (!apiKey) throw new Error("Enter your Supabase publishable or anon API key.");
+  const accessToken = config.accessToken?.trim();
+  if (apiKey.startsWith("sb_secret_") || decodeJwtClaims(apiKey)?.role === "service_role" ||
+    (accessToken && (accessToken.startsWith("sb_secret_") || decodeJwtClaims(accessToken)?.role === "service_role"))) {
+    throw new Error("Service-role keys cannot be used in the extension.");
   }
+  return { url, apiKey, ...(accessToken ? { accessToken } : {}) };
+}
+
+function decodeJwtClaims(token: string): Record<string, unknown> | null {
+  const payload = token.split(".")[1];
+  if (!payload) return null;
+  try {
+    const base64 = payload.replace(/-/g, "+").replace(/_/g, "/");
+    const claims: unknown = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "=")));
+    return typeof claims === "object" && claims !== null ? claims as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getCacheUserId(config: SupabaseConfig): string {
+  const project = new URL(config.url).hostname;
+  const subject = config.accessToken ? decodeJwtClaims(config.accessToken)?.sub : undefined;
+  return typeof subject === "string" && subject.trim() ? subject : `${project}:anonymous`;
+}
+
+async function request(path: string, init: RequestInit = {}): Promise<Response> {
+  const storedConfig = await readSupabaseConfig();
+  if (!storedConfig) throw new Error("Configure your Supabase project to access your library.");
+  const config = normalizeSupabaseConfig(storedConfig);
+  const origin = getSupabaseOrigin(config.url);
   const headers = new Headers(init.headers);
-  headers.set("apikey", anonKey);
-  headers.set("Authorization", `Bearer ${anonKey}`);
+  headers.set("apikey", config.apiKey);
+  headers.set("Authorization", `Bearer ${config.accessToken || config.apiKey}`);
   headers.set("Accept", "application/json");
-  const response = await fetch(`${supabaseUrl}/rest/v1/${path}`, { ...init, headers });
+  const response = await fetch(`${origin}/rest/v1/${path}`, { ...init, headers });
   if (!response.ok) {
     const detail = await response.text();
     throw new Error(`Supabase request failed (${response.status}): ${detail || response.statusText}`);

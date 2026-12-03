@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "OmniTrack",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "View your OmniTrack library and add entries from the current tab.",
   "icons": {
     "16": "icons/icon16.png",
