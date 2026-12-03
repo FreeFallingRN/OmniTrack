@@ -165,6 +165,7 @@ class MoonReaderSync(context: Context, private val repository: SeriesRepository)
         val preparationStartedAt = SystemClock.elapsedRealtime()
         val folder = prefs.getString(OmniTrackPreferenceKeys.MoonReaderFolder)
         if (folder == null) {
+            AppLogger.warn("[MoonReaderSync] skipped reason=no_folder")
             return@withLinkLock MoonReaderSyncResult(0, 1, 0, listOf("Choose a folder first"))
         }
         val uri = Uri.parse(folder)
@@ -185,6 +186,7 @@ class MoonReaderSync(context: Context, private val repository: SeriesRepository)
         val entryIds = entries.map { it.id }.toSet()
         (prefs.moonReaderLinkedEntryIds() - entryIds).forEach {
             skippedDetails.add("Linked entry $it no longer exists")
+            AppLogger.warn("[MoonReaderSync] entry=$it skipped reason=missing_entry")
         }
         val links = entries.mapNotNull { entry ->
             val fileUri = prefs.getString(OmniTrackPreferenceKeys.moonReaderFileUri(entry.id))
@@ -204,21 +206,28 @@ class MoonReaderSync(context: Context, private val repository: SeriesRepository)
                 }
                 if (issue != null) {
                     skippedDetails.add(issue)
+                    AppLogger.warn("[MoonReaderSync] entry=${entry.id} skipped: $issue", secrets = listOf(entry.title))
                     return@mapNotNull null
                 }
                 entry.id to MoonReaderFile(fileUri, name)
             } else {
-                if (fileUri != null || name != null) skippedDetails.add("${entry.title}: incomplete book link")
+                if (fileUri != null || name != null) {
+                    skippedDetails.add("${entry.title}: incomplete book link")
+                    AppLogger.warn("[MoonReaderSync] entry=${entry.id} skipped reason=incomplete_link")
+                }
                 null
             }
         }.toMap()
         if (links.isEmpty()) {
             if (skippedDetails.isEmpty()) skippedDetails.add("No linked chapter entries")
+            AppLogger.warn("[MoonReaderSync] skipped reason=no_eligible_links count=${skippedDetails.size}")
             return@withLinkLock MoonReaderSyncResult(
                 0, skippedDetails.size, errors.size, skippedDetails + errors
             )
         }
         AppLogger.info("[MoonReaderSync] prepare=${SystemClock.elapsedRealtime() - preparationStartedAt}ms entries=${entries.size} links=${links.size}")
+        val reservedFileUris = (prefs.moonReaderLinkedEntryIds() - links.keys)
+            .mapNotNull { prefs.getString(OmniTrackPreferenceKeys.moonReaderFileUri(it)) }.toSet()
         if (!hasFolderAccess(uri)) throw MoonReaderFolderAccessException(folder)
         val scanStartedAt = SystemClock.elapsedRealtime()
         val scan = try {
@@ -227,7 +236,7 @@ class MoonReaderSync(context: Context, private val repository: SeriesRepository)
             } ?: throw MoonReaderProviderTimeoutException()
             if (!readable) throw MoonReaderFolderAccessException(folder)
             moonReaderProviderCall(60_000L) {
-                MoonReaderImport.scan(context, uri, true, entries, links)
+                MoonReaderImport.scan(context, uri, true, entries, links, reservedFileUris)
             } ?: throw MoonReaderProviderTimeoutException()
         } catch (e: SecurityException) {
             throw MoonReaderFolderAccessException(folder)
@@ -250,9 +259,9 @@ class MoonReaderSync(context: Context, private val repository: SeriesRepository)
             val progress = match.progress
             val lastTime = prefs.getLong(OmniTrackPreferenceKeys.moonReaderTimestamp(entry.id), -1L)
             val lastSpine = prefs.getInt(OmniTrackPreferenceKeys.moonReaderSpine(entry.id), -1)
-            AppLogger.debug("[MoonReaderSync] Checking linked entry progress watermark")
             if (progress.timestamp < lastTime ||
-                (progress.timestamp == lastTime && progress.spineChapterIndex <= lastSpine)) {
+                (progress.timestamp == lastTime && progress.spineChapterIndex < lastSpine)) {
+                AppLogger.info("[MoonReaderSync] entry=${entry.id} skipped reason=older_watermark timestamp=${progress.timestamp} spine=${progress.spineChapterIndex} savedTimestamp=$lastTime savedSpine=$lastSpine")
                 successfulMatches[entry.id] = match
                 continue
             }
@@ -274,7 +283,17 @@ class MoonReaderSync(context: Context, private val repository: SeriesRepository)
             }
             val chapter = chapterValue.toDouble()
             successfulMatches[entry.id] = match
-            progressUpdates[entry.id] = chapter
+            if (progress.timestamp == lastTime && progress.spineChapterIndex == lastSpine &&
+                chapter <= entry.currentUnit) {
+                AppLogger.info("[MoonReaderSync] entry=${entry.id} skipped reason=already_up_to_date")
+            } else {
+                if (chapter <= entry.currentUnit) {
+                    AppLogger.info("[MoonReaderSync] entry=${entry.id} skipped reason=progress_not_higher; watermark will advance")
+                } else if (progress.timestamp == lastTime && progress.spineChapterIndex == lastSpine) {
+                    AppLogger.info("[MoonReaderSync] entry=${entry.id} rechecking unchanged watermark against local progress")
+                }
+                progressUpdates[entry.id] = chapter
+            }
           } catch (e: CancellationException) {
               throw e
           } catch (e: MoonReaderFolderAccessException) {
@@ -349,6 +368,9 @@ class MoonReaderSync(context: Context, private val repository: SeriesRepository)
         val skipped = skippedDetails.size - (if (scan.hasProblems) 1 else 0) + scan.skipped
         val errorCount = errors.size + scan.errors
         val details = skippedDetails + errors
+        val logSecrets = entries.map { it.title } + links.values.flatMap { listOf(it.uri, it.name) } + folder
+        skippedDetails.filter { it != scan.message }
+            .forEach { AppLogger.warn("[MoonReaderSync] skipped: $it", secrets = logSecrets) }
         MoonReaderSyncResult(
             updates, skipped, errorCount, details,
             filesScanned = scan.filesScanned,

@@ -62,6 +62,7 @@ class TrackerSyncCoordinator(
 
     suspend fun sync(trigger: TrackerSyncTrigger): TrackerSyncSummary = syncFlight.run {
         val startedAt = SystemClock.elapsedRealtime()
+        AppLogger.info("[TrackerSync] started trigger=${trigger.value}")
         try {
             val summary = withContext(Dispatchers.IO) { syncSources() }
             logDiagnostics(trigger, startedAt, summary)
@@ -119,7 +120,12 @@ class TrackerSyncCoordinator(
         suspend fun attempt(name: String, action: suspend () -> TrackerSyncSourceResult?): TrackerSyncSourceResult? {
             val startedAt = SystemClock.elapsedRealtime()
             try {
-                return action()
+                AppLogger.info("[TrackerSync] source=$name started")
+                val result = action()
+                if (result != null) {
+                    AppLogger.info("[TrackerSync] source=$name completed updated=${result.updated} skipped=${result.skipped} errors=${result.errors}")
+                }
+                return result
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -139,9 +145,14 @@ class TrackerSyncCoordinator(
                 async {
                     sourceSemaphore.withPermit {
                         attempt("Moon+ Reader") {
-                            if (preferences.getString(OmniTrackPreferenceKeys.MoonReaderFolder) == null ||
-                                preferences.moonReaderLinkedEntryIds().isEmpty()
-                            ) return@attempt null
+                            if (preferences.getString(OmniTrackPreferenceKeys.MoonReaderFolder) == null) {
+                                AppLogger.info("[TrackerSync] source=Moon+ Reader skipped reason=no_folder")
+                                return@attempt null
+                            }
+                            if (preferences.moonReaderLinkedEntryIds().isEmpty()) {
+                                AppLogger.info("[TrackerSync] source=Moon+ Reader skipped reason=no_linked_entries")
+                                return@attempt null
+                            }
                             val result = MoonReaderSync(context, repository).sync(manual = false) {
                                 AppLogger.info("Moon+ Reader sync progress")
                             }
@@ -160,7 +171,10 @@ class TrackerSyncCoordinator(
                             val saved = credentials.read()
                             if (saved.accessToken.isBlank() || saved.userId.isBlank() ||
                                 credentials.links(saved.userId).isEmpty()
-                            ) return@attempt null
+                            ) {
+                                AppLogger.info("[TrackerSync] source=MangaBaka skipped reason=missing_credentials_or_links")
+                                return@attempt null
+                            }
                             val service = MangaBakaService(credentials)
                             try {
                                 val result = MangaBakaProgressSync(credentials, service, repository)
@@ -183,7 +197,10 @@ class TrackerSyncCoordinator(
                             if (preferences.getInt(OmniTrackPreferenceKeys.AniListAutoSync, 1) == 0 ||
                                 saved.accessToken.isBlank() || saved.userId <= 0 ||
                                 preferences.aniListLinks(saved.userId).isEmpty()
-                            ) return@attempt null
+                            ) {
+                                AppLogger.info("[TrackerSync] source=AniList skipped reason=disabled_or_missing_credentials_or_links")
+                                return@attempt null
+                            }
                             val service = AniListService(credentials)
                             try {
                                 val result = AniListProgressSync(credentials, preferences, service, repository).sync()

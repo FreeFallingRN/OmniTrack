@@ -66,20 +66,17 @@ object MoonReaderImport {
         uri: Uri,
         tree: Boolean,
         entries: List<MediaEntry>,
-        linkedFiles: Map<String, MoonReaderFile>? = null
+        linkedFiles: Map<String, MoonReaderFile>? = null,
+        reservedFileUris: Set<String> = emptySet()
     ): MoonReaderScan =
         withContext(Dispatchers.IO) {
             val listingStartedAt = SystemClock.elapsedRealtime()
             val resolver = context.contentResolver
             val files = mutableListOf<FileInfo>()
             var problems = 0
-            val linkedNames = linkedFiles?.values?.map { it.name }?.toSet()
-            val linkedUris = linkedFiles?.values?.map { it.uri }?.toSet()
-
             fun addFile(file: Uri, name: String, lastModified: Long?, fileSize: Long?) {
                 if (linkedFiles != null) {
-                    if (!name.endsWith(".po", true) ||
-                        (name !in linkedNames.orEmpty() && file.toString() !in linkedUris.orEmpty())) return
+                    if (!name.endsWith(".po", true)) return
                 } else if (!name.endsWith(".po", true) &&
                     !name.endsWith(".mrpro", true) && !name.endsWith(".mrstd", true) &&
                     !name.endsWith(".zip", true)) return
@@ -88,13 +85,13 @@ object MoonReaderImport {
 
             if (tree) {
                 val root = DocumentsContract.getTreeDocumentId(uri)
-                val pending = ArrayDeque<Pair<String, Int>>()
+                val pending = ArrayDeque<String>()
                 val visited = mutableSetOf<String>()
-                pending.add(root to 0)
+                pending.add(root)
                 var count = 0
                 while (pending.isNotEmpty()) {
                     currentCoroutineContext().ensureActive()
-                    val (id, depth) = pending.removeFirst()
+                    val id = pending.removeFirst()
                     if (!visited.add(id)) continue
                     val children = DocumentsContract.buildChildDocumentsUriUsingTree(uri, id)
                     val cursor = resolver.query(
@@ -116,7 +113,7 @@ object MoonReaderImport {
                             val childId = it.getString(0) ?: continue
                             val name = it.getString(1) ?: continue
                             if (it.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
-                                if (depth < 8) pending.add(childId to depth + 1) else problems++
+                                pending.add(childId)
                             } else {
                                 addFile(
                                     DocumentsContract.buildDocumentUriUsingTree(uri, childId), name,
@@ -127,6 +124,7 @@ object MoonReaderImport {
                         }
                     }
                 }
+                AppLogger.info("[MoonReaderImport] listed documents=$count progress_files=${files.size}")
             } else {
                 val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                     ?.use { if (it.moveToFirst()) it.getString(0) else null }
@@ -141,36 +139,78 @@ object MoonReaderImport {
             val mappingProblems = mutableListOf<String>()
             val unmatchedDetails = mutableListOf<String>()
             val reviewDetails = mutableListOf<String>()
-            val filesByUri = files.groupBy { it.uri.toString() }
-            val filesByName = files.groupBy { it.name }
+            val byTitle = entries.flatMap { entry ->
+                (listOf(entry.title) + entry.allAlternativeTitles).map { normalize(it) to entry }
+            }.filter { it.first.isNotEmpty() }.groupBy({ it.first }, { it.second })
             val linkedCandidates = linkedFiles?.let { links ->
-                val linkNameCounts = links.values.groupingBy { it.name }.eachCount()
-                val claimedUris = links.values.mapTo(mutableSetOf()) { it.uri }
-                entries.mapNotNull { entry ->
-                    val link = links[entry.id] ?: return@mapNotNull null
-                    val exact = filesByUri[link.uri].orEmpty()
-                    val named = if (linkNameCounts[link.name] == 1) {
-                        filesByName[link.name].orEmpty().filter { it.uri.toString() !in claimedUris }
-                    } else emptyList()
-                    val matching = if (exact.isNotEmpty()) exact else named
-                    when (matching.size) {
-                        0 -> {
-                            unmatched++
-                            val detail = "${entry.title}: linked file not found"
-                            mappingProblems.add(detail)
-                            unmatchedDetails.add(detail)
-                            null
-                        }
-                        1 -> entry.id to matching.single()
-                        else -> {
+                val linkedEntries = entries.filter { it.id in links }.associateBy { it.id }
+                val remaining = linkedEntries.keys.toMutableSet()
+                val assigned = mutableMapOf<String, FileInfo>()
+                val claimedUris = links.values.groupBy { it.uri }
+                val filesByUri = files.groupBy { it.uri.toString() }
+                val filesByName = files.groupBy { it.name }
+                val filesByNormalizedName = files.groupBy { normalize(it.name) }
+                val filesByTitle = files.groupBy { positionTitleKey(it.name) }
+
+                fun matchStage(stage: String, lookup: (MediaEntry, MoonReaderFile) -> List<FileInfo>) {
+                    val assignedUris = assigned.values.mapTo(mutableSetOf()) { it.uri }
+                    val candidates = remaining.associateWith { id ->
+                        val entry = linkedEntries.getValue(id)
+                        val link = links.getValue(id)
+                        lookup(entry, link).distinctBy { it.uri }
+                    }.filterValues { it.isNotEmpty() }
+                    val fileClaims = candidates.values.flatten().groupingBy { it.uri }.eachCount()
+                    for ((id, matching) in candidates) {
+                        val file = matching.singleOrNull()
+                        val link = links.getValue(id)
+                        val owners = file?.let { claimedUris[it.uri.toString()].orEmpty() }.orEmpty()
+                        val available = file != null && file.uri !in assignedUris &&
+                            file.uri.toString() !in reservedFileUris &&
+                            (owners.isEmpty() || (file.uri.toString() == link.uri && owners.size == 1))
+                        val oldFormat = positionBookFormat(link.name)
+                        val newFormat = file?.let { positionBookFormat(it.name) }
+                        val formatChanged = file != null && oldFormat != newFormat
+                        if (file != null && available && fileClaims[file.uri] == 1 && !formatChanged) {
+                            assigned[id] = file
+                            AppLogger.info("[MoonReaderImport] linked entry=$id matched_by=$stage")
+                        } else {
                             ambiguous++
-                            val detail = "${entry.title}: multiple matching files"
+                            val reason = if (formatChanged) "book format changed; relink to recalibrate"
+                                else "multiple matching files or links"
+                            val detail = "${linkedEntries.getValue(id).title}: $reason"
                             mappingProblems.add(detail)
                             reviewDetails.add(detail)
-                            null
+                            AppLogger.warn("[MoonReaderImport] linked entry=$id skipped reason=${if (formatChanged) "format_changed" else "ambiguous_$stage"}")
                         }
+                        remaining.remove(id)
                     }
-                }.toMap()
+                }
+
+                matchStage("uri") { _, link -> filesByUri[link.uri].orEmpty() }
+                matchStage("filename") { _, link -> filesByName[link.name].orEmpty() }
+                matchStage("normalized_filename") { _, link ->
+                    val key = normalize(link.name)
+                    if (key.isEmpty()) emptyList() else filesByNormalizedName[key].orEmpty()
+                }
+                matchStage("book_name") { _, link ->
+                    val key = positionTitleKey(link.name)
+                    if (key.isEmpty()) emptyList() else filesByTitle[key].orEmpty()
+                }
+                matchStage("title_or_alias") { entry, _ ->
+                    (listOf(entry.title) + entry.allAlternativeTitles).map { normalize(it) }
+                        .filter { key ->
+                            val titleEntries = byTitle[key].orEmpty().distinctBy { it.id }
+                            key.isNotEmpty() && titleEntries.size == 1 && titleEntries.single().id == entry.id
+                        }.flatMap { filesByTitle[it].orEmpty() }
+                }
+                remaining.forEach { id ->
+                    unmatched++
+                    val detail = "${linkedEntries.getValue(id).title}: linked file not found"
+                    mappingProblems.add(detail)
+                    unmatchedDetails.add(detail)
+                    AppLogger.warn("[MoonReaderImport] linked entry=$id skipped reason=file_not_found")
+                }
+                assigned
             }
             val filesToRead = if (linkedCandidates != null) {
                 linkedCandidates.values.distinctBy { it.uri }
@@ -211,12 +251,13 @@ object MoonReaderImport {
             val matchingStartedAt = SystemClock.elapsedRealtime()
             problems += results.count { it.isEmpty() }
             val unreadable = filesToRead.zip(results).filter { it.second.isEmpty() }.map { it.first.name }
+            filesToRead.zip(results).filter { it.second.isEmpty() }.forEach { (file, _) ->
+                val entryId = linkedCandidates?.entries?.firstOrNull { it.value.uri == file.uri }?.key
+                AppLogger.warn("[MoonReaderImport] entry=${entryId ?: "unlinked"} skipped reason=unreadable_or_unsupported")
+            }
             val found = results.flatten()
             val ambiguousItems = mutableListOf<MoonReaderAmbiguous>()
             val unmatchedItems = mutableListOf<MoonReaderProgress>()
-            val byTitle = entries.flatMap { entry ->
-                (listOf(entry.title) + entry.allAlternativeTitles).map { normalize(it) to entry }
-            }.filter { it.first.isNotEmpty() }.groupBy({ it.first }, { it.second })
             val candidates = if (linkedFiles != null) {
                 entries.mapNotNull { entry ->
                     val file = linkedCandidates?.get(entry.id) ?: return@mapNotNull null
@@ -301,6 +342,18 @@ object MoonReaderImport {
             .lowercase(Locale.ROOT)
             .replace(Regex("""[^\p{L}\p{N}]+"""), " ")
             .trim()
+
+    private fun positionTitleKey(name: String): String {
+        val filename = name.substringAfterLast('/').substringAfterLast('\\')
+        val withoutPosition = if (filename.endsWith(".po", true)) filename.dropLast(3) else filename
+        return normalize(bookExtension.replace(withoutPosition, ""))
+    }
+
+    private fun positionBookFormat(name: String): String? {
+        val filename = name.substringAfterLast('/').substringAfterLast('\\')
+        val withoutPosition = if (filename.endsWith(".po", true)) filename.dropLast(3) else filename
+        return bookExtension.find(withoutPosition)?.value?.lowercase(Locale.ROOT)
+    }
 
     private fun parsePosition(name: String, data: ByteArray): MoonReaderProgress? {
         val text = data.toString(Charsets.UTF_8).trim()
